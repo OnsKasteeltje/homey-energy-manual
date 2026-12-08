@@ -179,6 +179,63 @@ control cause “unknown” is a diagnostic error.
 
 
 
+### Historical EV charging authority — deadline versus PV opportunity (verified 2026-12-08)
+
+For retrospective charging-strategy classification, the canonical execution
+evidence is the Pi-local `/home/jeroen/ems/data/ems-history.sqlite`,
+table `ev_control_events`, column `raw_json`. The leading decision field is
+`$.intent.policyProjection.reason`. The verified deadline-execution
+signature is:
+
+| JSON path | Required evidence |
+| --- | --- |
+| `$.intent.policyProjection.reason` | `HOMEY_EXECUTOR_DEADLINE_GUARD` |
+| `$.intent.policyProjection.deadlineGuardApplied` | `true` |
+| `$.intent.safety.deadlineStateSource` | `PI_CONTROL_COMMAND` |
+| `$.intent.policyProjection.authoritySelector` | `PI` |
+
+Corroborate the decision with `deadlineAt`, `deadlineMaxA`,
+`deadlineRemainingKWh` and the event timestamp. For an executable positive
+charging target, inspect the event's `target_w`, `requested_a`,
+`phase_mode` and `gate_status`; for actual execution inspect actuator
+status, physical-write evidence and measured EV power. A command or a
+Gate PASS alone is not proof of delivered energy.
+
+The live command authority remains the Pi-local
+`tesla-deadline-command.json` and its derived deadline contract on
+`GET /control/current`. For historical command/lifecycle corroboration use
+`semantic_events` (notably `EV_DEADLINE_SET`, `EV_DEADLINE_TRACKING`,
+`EV_DEADLINE_EXPIRED` and `EV_DEADLINE_GOAL_COMPLETE`). A deadline being
+present or tracking does not by itself prove a particular charging interval
+was deadline-driven; inspect the executed intent.
+
+**Non-authoritative for this classification:** the legacy
+`measurements` metric `tesla/ev_deadline_active`,
+`planner_snapshots.tesla_deadline_active` in `planner-history.sqlite`,
+legacy EMS manager decisions and `raw_json.actuator.opportunityOnly`.
+Neither a zero legacy deadline flag nor `opportunityOnly=true` establishes
+PV-opportunity charging. `executionMode=PLANNER` does not exclude deadline
+execution. Absence of the verified guard signature is not sufficient to
+classify an interval as PV opportunity; use positive evidence of the
+applicable strategy, or report UNKNOWN. Respect event timestamps, validity,
+provenance and semantic deduplication; do not extend stale or ambiguous
+decisions over unsupported intervals or use future events as prior decisions.
+
+Validation: on 2026-11-22 at 14:04, 15:30 and 18:30 Europe/Amsterdam,
+stored EV control events showed the above deadline signature, a deadline of
+19:00 local time, 3P/11 A (7590 W), Gate PASS and reported physical writes,
+while the legacy deadline flags were zero and actuator
+`opportunityOnly=true`. These points verify deadline execution rather than
+PV opportunity. They do not establish the strategy of every other interval.
+
+For historical VitaPower/EV analysis, join this decision evidence to
+time-aligned observed EV, P1 and battery AC power. Simultaneous battery
+discharge and EV charging is not proof that the battery supplied the EV.
+Do not classify discharge as unwanted opportunity charging without
+establishing the executed strategy and incremental battery contribution.
+This rule is diagnostic/read-only; it changes no control ownership,
+runtime logic, safety guard or physical writer.
+
 ## 6. Private V2 web-data diagnostic sequence
 
 The private Pi-hosted V2 read path is:
