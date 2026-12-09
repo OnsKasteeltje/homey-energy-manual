@@ -125,3 +125,25 @@ and that the existing /web/state/current and P1/EV controls are unaffected.
 The existing 37-register FC03 battery block already includes 0x010D (minimum cell temperature) and 0x0110 (maximum cell temperature), both signed 16-bit, 0.1 °C per unit. Add `cellTempMinC` and `cellTempMaxC` to the existing read-only decode and archive them as `battery_cell_temp_min_c` and `battery_cell_temp_max_c` in the same `ems-history.sqlite` / `battery_alphaess` source. No new Modbus request, timer, service, connection, control path or additional database. Implausible or inverted temperatures fail closed; no backfill. Tests cover decoding, bounds and idempotent archiving.
 
 The user's 2026-11-16 read-only manual reading returned 16.0 °C min, 20.0 °C max at 10.8% SOC. These readings do not retrospectively establish cell temperature during prior charge pulses. Minimum-SOC reserve recharge is a hypothesis supported by an external owner report, not a confirmed diagnosis for this unit; the monitored temperature series allows future analysis. Keep AlphaESS sole battery-control authority.
+
+
+## V0.3 read-only BMS diagnostics (9 December 2026; source candidate)
+
+The existing collector reads 0x0100–0x012D (46 registers) and the unchanged AC pair at 0x040C on one connection: two FC03 requests at the existing five-minute cadence. A one-shot FC03 observation on the installed two-module unit returned plausible diagnostics. Cross-reference: [external VitaPower Modbus map](https://github.com/onsmam/HA-Alphaess-vitapower/blob/main/docs/VITAPOWER_MODBUS.md). The existing additive snapshot contract and ten base archive metrics are preserved. Twelve optional source-reported diagnostic metrics are added:
+
+| Metric | Decode |
+| --- | --- |
+| `battery_reported_voltage_v` | `gauge(0x0100, 10, minimum=1)` |
+| `battery_cell_voltage_min_v` | `min_mv / 1000 if valid_voltages else None` |
+| `battery_cell_voltage_max_v` | `max_mv / 1000 if valid_voltages else None` |
+| `battery_cell_temp_min_module_id` | `module_id(0x010B)` |
+| `battery_cell_temp_max_module_id` | `module_id(0x010E)` |
+| `battery_bms_max_charge_current_a` | `gauge(0x0111, 10)` |
+| `battery_bms_max_discharge_current_a` | `gauge(0x0112, 10)` |
+| `battery_bms_version_raw` | `gauge(0x0115, minimum=1)` |
+| `battery_bms_warning_mask` | `unsigned32(reg(0x011C), reg(0x011D))` |
+| `battery_bms_fault_mask` | `unsigned32(reg(0x011E), reg(0x011F))` |
+| `battery_bms_max_charge_power_w` | `gauge(0x012C)` |
+| `battery_bms_max_discharge_power_w` | `gauge(0x012D)` |
+
+Invalid optional gauges/cell extrema or out-of-range module IDs are omitted rather than zero-filled; a genuine zero limit is retained. Raw warning/fault masks are not interpreted. Temperature module IDs identify system-wide extrema, not separate module temperatures. Reported aggregate voltage is not topology proof; BMS DC power limits are not AC headroom. The one-shot observation does not establish a temperature curve or explain historical export. No backfill. The uncertain 0x0124 counter stays unarchived. No new client, service, timer, control path, API field, planner input or household-balance input. Existing Live API ignores additional archive fields. AlphaESS retains sole autonomous control. Existing targeted installer and deploy/drift paths remain valid. Source candidate only, not deployed; require green CI and clean synced Pi main, targeted backup, existing timer lifecycle and actual archive verification before promotion.

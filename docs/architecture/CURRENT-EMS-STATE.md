@@ -1923,3 +1923,10 @@ Production acceptance is separate from GitHub merge: test source, install only
 the updated Web Data API Python file and four Evaluatie frontend assets on
 the Pi, restart only read-only `ems-web-data-api.service` and validate
 private HTTP resources. No Homey, Caddy or control-chain restart is needed.
+
+
+## 2026-12-09 — AlphaESS read-only BMS diagnostics V0.3 (source candidate)
+
+The existing Pi AlphaESS collector expands its battery read from 0x0102 / 37 registers to 0x0100 / 46 registers, validated by one one-shot FC03 observation on the installed two-module unit. The second AC-power read (0x040C / 2) is unchanged: one connection, two FC03 requests and the existing five-minute timer. The additive snapshot contract and ten existing archive metrics remain unchanged. Twelve optional diagnostic observations are added to the same battery_alphaess device: aggregate reported voltage, cell-voltage extrema, temperature-extrema module IDs, BMS current and DC power limits, raw BMS version, warning and fault masks. Invalid optional fields are null/omitted, genuine zero limits retained, no backfill. Raw masks are not decoded as undocumented faults. DC limits are not AC headroom; temperature causality is unproven. See [integration details](../../services/pi/integrations/alphaess/README.md).
+
+READ_ONLY/SHADOW, ineligible for control and house balance; no additional collector, timer, service, API field, planner input, Modbus write or Homey change. Existing Live API ignores extra archive fields. Unverified 0x0124 remains excluded. AlphaESS remains sole autonomous controller. Repository placement is canonical. Existing installer/systemd contracts unchanged. Source preparation is not Pi deployment: require green architecture gate, targeted backup, existing runtime mapping and actual archive verification.
