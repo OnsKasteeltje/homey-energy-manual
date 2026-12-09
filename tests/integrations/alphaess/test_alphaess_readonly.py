@@ -22,9 +22,23 @@ def reply(tx, words):
 
 
 def battery_words():
-    words = [0] * 37
+    words = [0] * 46
     def put(addr, value):
-        words[addr - 0x0102] = value
+        words[addr - 0x0100] = value
+    # Synthetic representative diagnostics, not private household telemetry.
+    put(0x0100, 258)
+    put(0x0107, 3210)
+    put(0x010A, 3240)
+    put(0x010B, 2)
+    put(0x010E, 1)
+    put(0x0111, 620)
+    put(0x0112, 1560)
+    put(0x0115, 102)
+    put(0x011C, 0x8000)
+    put(0x011D, 1)
+    put(0x011F, 2)
+    put(0x012C, 1600)
+    put(0x012D, 4025)
     put(0x0102, 576)       # 57.6%
     put(0x010D, 160)       # 16.0 C min cell temperature
     put(0x0110, 200)       # 20.0 C max cell temperature
@@ -68,7 +82,7 @@ class AlphaESSReadonlyTests(unittest.TestCase):
             output = alpha.collect("192.0.2.2")
         self.assertEqual(connect.call_count, 1)
         self.assertEqual([p[7] for p in fake.sent], [3, 3])
-        self.assertEqual([struct.unpack(">H", p[8:10])[0] for p in fake.sent], [0x0102, 0x040C])
+        self.assertEqual([struct.unpack(">HH", p[8:12]) for p in fake.sent], [(0x0100, 46), (0x040C, 2)])
         self.assertEqual(output["quality"], "OBSERVED_PI_POLL_TIME")
         self.assertFalse(output["eligibleForControl"])
         self.assertFalse(output["eligibleForHouseBalance"])
@@ -85,10 +99,12 @@ class AlphaESSReadonlyTests(unittest.TestCase):
         self.assertEqual(m["gridChargeReportedKWh"], 49.3)
         self.assertEqual(m["batteryDcPowerW"], 862)
         self.assertEqual(m["inverterAcPowerW"], 798)
+        expected = {"batteryReportedVoltageV":25.8,"cellVoltageMinV":3.21,"cellVoltageMaxV":3.24,"cellTempMinModuleId":2,"cellTempMaxModuleId":1,"bmsMaxChargeCurrentA":62,"bmsMaxDischargeCurrentA":156,"bmsVersionRaw":102,"bmsWarningMask":2147483649,"bmsFaultMask":2,"bmsMaxChargePowerW":1600,"bmsMaxDischargePowerW":4025}
+        self.assertEqual({key: m[key] for key in expected}, expected)
 
     def test_negative_power_decode_and_failed_connection_has_no_measurements(self):
         words = battery_words()
-        words[0x0126 - 0x0102] = 65536 - 860
+        words[0x0126 - 0x0100] = 65536 - 860
         self.assertEqual(alpha.decode(words, [65535, 65536 - 800])["batteryDcPowerW"], -860)
         self.assertEqual(alpha.decode(words, [65535, 65536 - 800])["inverterAcPowerW"], -800)
         with patch.object(alpha.socket, "create_connection", side_effect=ConnectionRefusedError):
@@ -98,13 +114,26 @@ class AlphaESSReadonlyTests(unittest.TestCase):
 
     def test_invalid_cell_temperature_fail_closed(self):
         words = battery_words()
-        words[0x010D - 0x0102] = 300  # Min 30 C > Max 20 C
+        words[0x010D - 0x0100] = 300  # Min 30 C > Max 20 C
         with self.assertRaisesRegex(ValueError, "INVALID_CELL_TEMPERATURE"):
             alpha.decode(words, [0, 798])
         words = battery_words()
-        words[0x010D - 0x0102] = 65536 - 410  # -41 C
+        words[0x010D - 0x0100] = 65536 - 410  # -41 C
         with self.assertRaisesRegex(ValueError, "INVALID_CELL_TEMPERATURE"):
             alpha.decode(words, [0, 798])
+
+    def test_invalid_optional_diagnostics_preserve_core_and_zero_limit(self):
+        words = battery_words()
+        words[0x0107 - 0x0100] = 65535
+        words[0x010B - 0x0100] = 3
+        words[0x0111 - 0x0100] = 65535
+        words[0x012C - 0x0100] = 0
+        data = alpha.decode(words, [0, 798])
+        for key in ("cellVoltageMinV", "cellVoltageMaxV",
+                    "cellTempMinModuleId", "bmsMaxChargeCurrentA"):
+            self.assertIsNone(data[key])
+        self.assertEqual(data["bmsMaxChargePowerW"], 0)
+        self.assertEqual(data["inverterAcPowerW"], 798)
 
     def test_bad_reply_and_implausible_soc_fail_closed(self):
         invalid = self.fake()
@@ -112,7 +141,7 @@ class AlphaESSReadonlyTests(unittest.TestCase):
         with patch.object(alpha.socket, "create_connection", return_value=invalid):
             self.assertIsNone(alpha.collect("192.0.2.2")["measurements"])
         words = battery_words()
-        words[0] = 1200
+        words[0x0102 - 0x0100] = 1200
         with patch.object(alpha.socket, "create_connection", return_value=FakeSocket([
                 reply(1, words), reply(2, [0, 798])])):
             self.assertEqual(alpha.collect("192.0.2.2")["errorCode"], "INVALID_BATTERY_IDENTITY")
@@ -140,8 +169,13 @@ class AlphaESSReadonlyTests(unittest.TestCase):
             with sqlite3.connect(path) as con:
                 self.assertEqual(con.execute("SELECT count(*) FROM devices").fetchone()[0], 1)
                 self.assertEqual(con.execute("SELECT count(*) FROM measurements").fetchone()[0], len(alpha.ARCHIVE_METRICS))
-                self.assertEqual(con.execute("SELECT count(*) FROM metrics WHERE metric_key LIKE 'battery_%'").fetchone()[0], 6)
+                self.assertEqual(con.execute("SELECT count(*) FROM metrics WHERE metric_key LIKE 'battery_%'").fetchone()[0], 18)
                 self.assertEqual(con.execute("SELECT DISTINCT source_resolution_seconds FROM measurements").fetchone()[0], 300)
+            snapshot["sampledAtUtc"] = "2026-01-01T00:00:00+00:00"
+            snapshot["measurements"]["cellVoltageMinV"] = None
+            self.assertEqual(alpha.archive_snapshot(path, snapshot), len(alpha.ARCHIVE_METRICS) - 1)
+            with sqlite3.connect(path) as con:
+                self.assertIsNone(con.execute("SELECT x.value_real FROM measurements x JOIN metrics m ON m.id=x.metric_id WHERE x.ts_utc=? AND m.metric_key='battery_cell_voltage_min_v'", (snapshot["sampledAtUtc"],)).fetchone())
             with self.assertRaisesRegex(ValueError, "INVALID_SAMPLE_VALIDITY"):
                 alpha.archive_snapshot(path, snapshot, sample_validity_sec=600)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AlphaESS VitaPower Modbus TCP observation (FC03 only; no control path).
 
-V0.2: a single read-only Modbus FC03 poll may optionally append source-isolated
+V0.3: a single read-only Modbus FC03 poll may optionally append source-isolated
 historical observations to an EXISTING EMS SQLite database. Scheduled polling
 is disabled by default and cannot change battery control or house balance.
 """
@@ -67,11 +67,11 @@ def unsigned32(hi, lo):
 
 def decode(battery, ac):
     """Decode fixed register blocks; never infer energy when validation fails."""
-    if len(battery) != 37 or len(ac) != 2:
+    if len(battery) != 46 or len(ac) != 2:
         raise ValueError("INVALID_BLOCK_SIZE")
 
     def reg(address):
-        return battery[address - 0x0102]
+        return battery[address - 0x0100]
 
     data = {
         "socPct": reg(0x0102) / 10,
@@ -95,6 +95,31 @@ def decode(battery, ac):
     # Accept only physically plausible cell-temperature evidence; never invent values.
     if not (-40 <= data["cellTempMinC"] <= data["cellTempMaxC"] <= 100):
         raise ValueError("INVALID_CELL_TEMPERATURE")
+    # Optional diagnostics never invalidate a usable core sample.
+    def gauge(address, scale=1, *, minimum=0):
+        raw = reg(address)
+        return raw / scale if minimum <= raw < 0xFFFF else None
+
+    def module_id(address):
+        raw = reg(address)
+        return raw if 1 <= raw <= data["moduleCount"] else None
+
+    min_mv, max_mv = reg(0x0107), reg(0x010A)
+    valid_voltages = 2000 <= min_mv <= max_mv <= 4000
+    data.update({
+        "batteryReportedVoltageV": gauge(0x0100, 10, minimum=1),
+        "cellVoltageMinV": min_mv / 1000 if valid_voltages else None,
+        "cellVoltageMaxV": max_mv / 1000 if valid_voltages else None,
+        "cellTempMinModuleId": module_id(0x010B),
+        "cellTempMaxModuleId": module_id(0x010E),
+        "bmsMaxChargeCurrentA": gauge(0x0111, 10),
+        "bmsMaxDischargeCurrentA": gauge(0x0112, 10),
+        "bmsVersionRaw": gauge(0x0115, minimum=1),
+        "bmsWarningMask": unsigned32(reg(0x011C), reg(0x011D)),
+        "bmsFaultMask": unsigned32(reg(0x011E), reg(0x011F)),
+        "bmsMaxChargePowerW": gauge(0x012C),
+        "bmsMaxDischargePowerW": gauge(0x012D),
+    })
     # The source's grid-charge counter was 49.3 kWh with total charge 44.4;
     # keep it observable but NEVER treat it as a validated source of energy.
     return data
@@ -120,7 +145,7 @@ def collect(host, timeout=5):
         # Two reads on ONE TCP connection: device can refuse rapid reconnects.
         with socket.create_connection((host, 502), timeout=timeout) as sock:
             sock.settimeout(timeout)
-            battery = read_holding(sock, 1, 0x0102, 37)
+            battery = read_holding(sock, 1, 0x0100, 46)
             ac = read_holding(sock, 2, 0x040C, 2)
         result["measurements"] = decode(battery, ac)
         result["quality"] = "OBSERVED_PI_POLL_TIME"
@@ -144,6 +169,18 @@ ARCHIVE_METRICS = {
     "battery_ac_power_w": ("inverterAcPowerW", "W"),
     "battery_charge_total_kwh": ("chargeTotalKWh", "kWh"),
     "battery_discharge_total_kwh": ("dischargeTotalKWh", "kWh"),
+    "battery_reported_voltage_v": ("batteryReportedVoltageV", "V"),
+    "battery_cell_voltage_min_v": ("cellVoltageMinV", "V"),
+    "battery_cell_voltage_max_v": ("cellVoltageMaxV", "V"),
+    "battery_cell_temp_min_module_id": ("cellTempMinModuleId", None),
+    "battery_cell_temp_max_module_id": ("cellTempMaxModuleId", None),
+    "battery_bms_max_charge_current_a": ("bmsMaxChargeCurrentA", "A"),
+    "battery_bms_max_discharge_current_a": ("bmsMaxDischargeCurrentA", "A"),
+    "battery_bms_version_raw": ("bmsVersionRaw", None),
+    "battery_bms_warning_mask": ("bmsWarningMask", None),
+    "battery_bms_fault_mask": ("bmsFaultMask", None),
+    "battery_bms_max_charge_power_w": ("bmsMaxChargePowerW", "W"),
+    "battery_bms_max_discharge_power_w": ("bmsMaxDischargePowerW", "W"),
 }
 
 
@@ -171,6 +208,9 @@ def archive_snapshot(path, snapshot, sample_validity_sec=60):
                 device_id = con.execute("SELECT id FROM devices WHERE device_key=?", (DEVICE_KEY,)).fetchone()[0]
             written = 0
             for key, (field, unit) in ARCHIVE_METRICS.items():
+                value = snapshot["measurements"].get(field)
+                if value is None:
+                    continue
                 con.execute("""INSERT OR IGNORE INTO metrics
                     (metric_key, unit, value_type, description)
                     VALUES (?, ?, 'number', 'AlphaESS read-only SHADOW evidence')""", (key, unit))
@@ -179,7 +219,7 @@ def archive_snapshot(path, snapshot, sample_validity_sec=60):
                     (ts_utc, device_id, metric_id, value_real, quality, source_resolution_seconds)
                     VALUES (?, ?, ?, ?, 'observed', ?)""", (
                         snapshot["sampledAtUtc"], device_id, metric_id,
-                        float(snapshot["measurements"][field]), sample_validity_sec,
+                        float(value), sample_validity_sec,
                     ))
                 written += cur.rowcount
         return written
