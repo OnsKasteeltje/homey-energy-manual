@@ -1587,9 +1587,14 @@ topic set determines *which subsystem streams* remain. A PV/Flex-only time
 window therefore does not retain unrelated EV or Quooker evidence.
 
 Without an explicit/contextual time anchor, day-scope evidence is now bounded
-and topic-aware instead of transporting every available event. Event streams
-are compacted deterministically; unrelated EV or Quooker streams are omitted
-for topic-specific questions. `evidenceSelection` records the mode, topics,
+and topic-aware instead of transporting every available event. The five day-wide
+streams retain all eligible day-reader candidates before time/topic selection;
+recent-N truncation at the reader boundary is prohibited. Topic relevance
+precedes deterministic day compaction, including semantic-domain filtering.
+Unrelated EV or Quooker streams are omitted for topic-specific questions.
+Original counts for these streams precede selection; compaction diagnostics
+exclude pure topic omissions. Existing daily limits and model budgets remain
+unchanged. This read-only correction does not change control or history sources. `evidenceSelection` records the mode, topics,
 context-anchor use, compacted/omitted fields and original/selected counts. The
 browser supplies at most four recent non-error messages (1200 characters each)
 as referential context only; prior chat text is not EMS evidence.

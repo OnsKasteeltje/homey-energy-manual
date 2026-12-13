@@ -263,11 +263,15 @@ Therefore a PV/Flex-only explicit/context window still omits unrelated EV and
 Quooker streams.
 
 Questions without an explicit or contextual time anchor use bounded day scope.
-The large event streams are deterministically compacted while preserving day
-spread plus important/state-transition points. Topic routing then omits
+All eligible day-reader candidates remain available before relevance selection;
+no recent-N truncation is permitted at the reader boundary. Topic routing first omits
 unrelated heavy streams: EV questions keep EV evidence, Quooker questions keep
 Quooker evidence, and PV/Flex questions do not automatically carry unrelated
-EV/Quooker history. Mixed follow-ups inherit relevant topics from the last
+EV/Quooker history. Only then are the relevant event streams deterministically
+compacted, preserving day spread plus important/state-transition points. The
+original counts for the five day-wide streams precede time/topic selection;
+compacted fields describe actual sampling reductions, not topic omissions.
+Mixed follow-ups inherit relevant topics from the last
 question/answer pair. `evidenceSelection` records `TOPIC_DAY_SCOPE` or
 `DAY_SCOPE_COMPACT`, detected topics, compacted/omitted fields, and
 original/selected counts. Omission or sampling is never evidence that activity
