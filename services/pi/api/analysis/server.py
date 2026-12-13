@@ -513,7 +513,7 @@ def _ev_telemetry(day):
             "managerReason": values.get("manager_reason"),
             "managerPriority": values.get("manager_priority"),
         })
-    return out[-180:]
+    return out
 
 def _ev_intent_reason_context(raw_json):
     context = {
@@ -639,7 +639,7 @@ def _ev_control_events(day):
         ).fetchall()
 
     out = []
-    for row in rows[-240:]:
+    for row in rows:
         (
             ts_text, source_revision, control_revision, target_w,
             requested_a, phase_mode, gate_status, gate_errors_json,
@@ -1390,7 +1390,7 @@ def _timeline(day):
             "otherHouseWDerived": round(other_house),
             "exportW": round(export),
         })
-    return out[-180:]
+    return out
 
 
 def _project_action(action):
@@ -1627,7 +1627,7 @@ def _quooker_events(day):
         ).fetchall()
 
     out = []
-    for row in rows[-240:]:
+    for row in rows:
         (
             ts_text, mode, target_on, control_reason,
             modeled_w, avg_grid_w, p1_fresh, start_export_w, stop_import_w,
@@ -2172,102 +2172,10 @@ def build_evidence(day, question="", conversation_context=None):
             if explicit_anchors
             else "CONTEXT_TIME_WINDOW"
         )
-    else:
-        timeline = _bounded_points(
-            timeline_all,
-            DAY_SCOPE_LIMITS["timeline5m"],
-            change_paths=(
-                ("washerActive",),
-                ("dryerActive",),
-            ),
-        )
-        ev_telemetry = _bounded_points(
-            ev_telemetry_all,
-            DAY_SCOPE_LIMITS["evTelemetry5m"],
-            change_paths=(
-                ("connected",),
-                ("charging",),
-                ("observedPhaseMode",),
-                ("chargeState",),
-                ("deadlineActive",),
-                ("managerDecision",),
-                ("managerReason",),
-            ),
-        )
-        ev_control = _bounded_points(
-            ev_control_all,
-            DAY_SCOPE_LIMITS["evControlEvents"],
-            change_paths=(
-                ("gateStatus",),
-                ("actuatorStatus",),
-                ("actuatorReason",),
-                ("transitionStage",),
-                ("transitionFailure",),
-                ("chargeState",),
-                ("deviceHealthStatus",),
-                ("phaseMode",),
-                ("intentReason",),
-                ("realtimePhaseReason",),
-                ("realtimeCurrentReason",),
-            ("easeeRequestedA",),
-            ("easeeOfferedA",),
-            ("easeeMeasureW",),
-            ("equalizerPhaseCurrentsA", "l1"),
-            ("equalizerPhaseCurrentsA", "l2"),
-            ("equalizerPhaseCurrentsA", "l3"),
-            ),
-            important=lambda point: bool(
-                point.get("physicalWritePerformed")
-                or point.get("transitionFailure")
-                or point.get("gateErrors")
-            ),
-        )
-        quooker_events = _bounded_points(
-            quooker_events_all,
-            DAY_SCOPE_LIMITS["quookerEvents"],
-            change_paths=(
-                ("control", "targetOn"),
-                ("actuator", "mode"),
-                ("actuator", "actualOn"),
-                ("detector", "active"),
-                ("detector", "status"),
-                ("physicalWritePerformed",),
-            ),
-            important=lambda point: bool(
-                point.get("physicalWritePerformed")
-                or (point.get("actuator") or {}).get("writeError")
-            ),
-        )
 
-        semantic_events = _bounded_points(
-            semantic_events_all,
-            DAY_SCOPE_LIMITS["semanticEvents"],
-            change_paths=(
-                ("eventType",),
-                ("domain",),
-                ("subject",),
-            ),
-            important=lambda point: (
-                point.get("provenanceClass") == "USER_INTENT_COMMAND"
-            ),
-        )
-
-        for field, before, after in (
-            ("timeline5m", timeline_all, timeline),
-            ("evTelemetry5m", ev_telemetry_all, ev_telemetry),
-            ("evControlEvents", ev_control_all, ev_control),
-            ("quookerEvents", quooker_events_all, quooker_events),
-            ("semanticEvents", semantic_events_all, semantic_events),
-        ):
-            if len(after) < len(before):
-                compacted_fields.append(field)
-
-        mode = "TOPIC_DAY_SCOPE" if topics else "DAY_SCOPE_COMPACT"
-
-    # Time scoping answers *when* to look; topic routing answers *which*
-    # subsystem evidence is relevant. Apply topic routing after either
-    # selection path so CONTEXT_TIME_WINDOW/EXPLICIT_TIME_WINDOW do not
-    # accidentally carry unrelated EV or Quooker streams.
+    # Resolve time and topic relevance before any lossy day compaction.
+    # Keep original_counts at the eligible day-reader boundary; omissions
+    # and compaction describe distinct operations.
     if topics:
         if "EV" not in topics:
             if ev_telemetry:
@@ -2300,6 +2208,105 @@ def build_evidence(day, question="", conversation_context=None):
             if len(filtered_semantic) < len(semantic_events):
                 omitted_fields.append("semanticEvents")
             semantic_events = filtered_semantic
+
+    if not selected_time_anchors:
+        relevant_counts = {
+            "timeline5m": len(timeline),
+            "evTelemetry5m": len(ev_telemetry),
+            "evControlEvents": len(ev_control),
+            "quookerEvents": len(quooker_events),
+            "semanticEvents": len(semantic_events),
+        }
+        timeline = _bounded_points(
+            timeline,
+            DAY_SCOPE_LIMITS["timeline5m"],
+            change_paths=(
+                ("washerActive",),
+                ("dryerActive",),
+            ),
+        )
+        ev_telemetry = _bounded_points(
+            ev_telemetry,
+            DAY_SCOPE_LIMITS["evTelemetry5m"],
+            change_paths=(
+                ("connected",),
+                ("charging",),
+                ("observedPhaseMode",),
+                ("chargeState",),
+                ("deadlineActive",),
+                ("managerDecision",),
+                ("managerReason",),
+            ),
+        )
+        ev_control = _bounded_points(
+            ev_control,
+            DAY_SCOPE_LIMITS["evControlEvents"],
+            change_paths=(
+                ("gateStatus",),
+                ("actuatorStatus",),
+                ("actuatorReason",),
+                ("transitionStage",),
+                ("transitionFailure",),
+                ("chargeState",),
+                ("deviceHealthStatus",),
+                ("phaseMode",),
+                ("intentReason",),
+                ("realtimePhaseReason",),
+                ("realtimeCurrentReason",),
+            ("easeeRequestedA",),
+            ("easeeOfferedA",),
+            ("easeeMeasureW",),
+            ("equalizerPhaseCurrentsA", "l1"),
+            ("equalizerPhaseCurrentsA", "l2"),
+            ("equalizerPhaseCurrentsA", "l3"),
+            ),
+            important=lambda point: bool(
+                point.get("physicalWritePerformed")
+                or point.get("transitionFailure")
+                or point.get("gateErrors")
+            ),
+        )
+        quooker_events = _bounded_points(
+            quooker_events,
+            DAY_SCOPE_LIMITS["quookerEvents"],
+            change_paths=(
+                ("control", "targetOn"),
+                ("actuator", "mode"),
+                ("actuator", "actualOn"),
+                ("detector", "active"),
+                ("detector", "status"),
+                ("physicalWritePerformed",),
+            ),
+            important=lambda point: bool(
+                point.get("physicalWritePerformed")
+                or (point.get("actuator") or {}).get("writeError")
+            ),
+        )
+
+        semantic_events = _bounded_points(
+            semantic_events,
+            DAY_SCOPE_LIMITS["semanticEvents"],
+            change_paths=(
+                ("eventType",),
+                ("domain",),
+                ("subject",),
+            ),
+            important=lambda point: (
+                point.get("provenanceClass") == "USER_INTENT_COMMAND"
+            ),
+        )
+
+        for field, after in (
+            ("timeline5m", timeline),
+            ("evTelemetry5m", ev_telemetry),
+            ("evControlEvents", ev_control),
+            ("quookerEvents", quooker_events),
+            ("semanticEvents", semantic_events),
+        ):
+            if len(after) < relevant_counts[field]:
+                compacted_fields.append(field)
+
+        mode = "TOPIC_DAY_SCOPE" if topics else "DAY_SCOPE_COMPACT"
 
     health = _load_health()
     planner_window = _planner_decision_window(day, anchors)

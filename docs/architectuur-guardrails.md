@@ -181,6 +181,18 @@ Homey Core blijft de canonieke bron voor fysieke EV/P1-observaties. De historisc
 
 De EV-deadlineketen is alleen architectuurconform wanneer Pi de enige deadline-lifecycle/planning-authoriteit is, de Homey bridge uitsluitend het gevalideerde Pi deadline-contract uitvoert, en exact één Homey actuatorroute fysieke Easee-writes kan uitvoeren.
 
+## G6 — Relevance before compaction (AI-evidence)
+
+Vraaggerichte temporele en semantische selectie moet plaatsvinden vóór
+verliesgevende compactie of tokenbudgetreductie. Een vaste recentste-N-afkapping
+mag nooit de historische kandidaten verwijderen voordat hun relevantie is bepaald.
+Bestaande bronkwaliteits-, daggrens- en provenancecontracten blijven gelden.
+Rapporteer beschikbare kandidaatpunten, bewuste omissies en compactie afzonderlijk;
+afwezigheid na selectie of compactie bewijst niet dat een gebeurtenis niet plaatsvond.
+Toets dit met historische regressies voorbij eerdere recordlimieten, tijdvensters,
+contextuele vervolgvragen en het bestaande inputbudget. Dit is uitsluitend een
+diagnostische, read-only guardrail en verleent geen control- of schrijfrechten.
+
 ## Relatie met RC en toekomstige wijzigingen
 
 Deze guardrails veranderen geen bestaande RC-controlpaden op zichzelf. Zij gelden vanaf opname als verplichte architectuurtoets voor nieuwe wijzigingen en voor toekomstige herbeoordeling van bestaande integraties.

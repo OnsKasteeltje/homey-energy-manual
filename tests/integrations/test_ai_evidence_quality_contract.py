@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import importlib.util
-from datetime import date
+from datetime import date, timedelta
+import sqlite3
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +16,124 @@ def load_module():
     return module
 
 
+def check_dense_history():
+    """Exercise real SQLite readers, not pre-truncated mocked arrays."""
+    from test_ai_v0_3_context_contract import create_history
+    from test_ai_semantic_event_evidence_contract import create_history as create_semantic_history
+
+    ai = load_module()
+    day = date(2026, 10, 4)
+    start, end = ai._bounds(day)
+
+    def stamp(minutes):
+        return ai._iso_z(start + timedelta(minutes=minutes))
+
+    def ingress_schema(filename, db):
+        path = ROOT / "services/pi/integrations/homey/ingress" / filename
+        spec = importlib.util.spec_from_file_location(filename, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module._ensure_schema(db)
+
+    with tempfile.TemporaryDirectory() as temp:
+        history = Path(temp) / "history.sqlite"
+        create_history(history)
+        create_semantic_history(history)
+        ai.HISTORY_DB = str(history)
+        ai.PLANNER_DB = str(Path(temp) / "absent-planner.sqlite")
+        with sqlite3.connect(history) as db:
+            ingress_schema("ev_control_ingest.py", db)
+            ingress_schema("quooker_evidence_ingest.py", db)
+            db.execute("DELETE FROM measurements")
+            db.execute("DELETE FROM semantic_events")
+            db.execute(
+                "INSERT INTO metrics VALUES (3,'ev_connected',NULL,'boolean','connected')"
+            )
+            # 288 active five-minute slots: older points must survive the reader.
+            db.executemany(
+                "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real) "
+                "VALUES(?,?,?,?)",
+                (
+                    (stamp(i), device, 1, -500 if device == 1 else 500)
+                    for i in range(0, 1440, 5)
+                    for device in range(1, 6)
+                ),
+            )
+            db.executemany(
+                "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real) "
+                "VALUES(?,5,3,1)",
+                ((stamp(i),) for i in range(0, 1440, 5)),
+            )
+            # Production-like density: one control event per minute.
+            db.executemany(
+                "INSERT INTO ev_control_events(event_hash,ts_utc,source_revision,"
+                "gate_status,raw_json) VALUES(?,?,?,'PASS','{}')",
+                ((str(i), stamp(i), i) for i in range(1440)),
+            )
+            db.executemany(
+                "INSERT INTO quooker_control_events(event_hash,ts_utc,control_reason,"
+                "raw_json) VALUES(?,?,?,'{}')",
+                ((str(i), stamp(i), str(i)) for i in range(0, 1440, 5)),
+            )
+            # Rare EV evidence among many unrelated state transitions.
+            db.executemany(
+                "INSERT INTO semantic_events(event_hash,ts_utc,event_type,domain,"
+                "subject,state_key,provenance_class,source_name,observed_at_utc,"
+                "after_json,details_json) VALUES(?,?,?,?,?,?,'OBSERVED_STATE',"
+                "'fixture',?,'true','{}')",
+                (
+                    (str(i), stamp(i), "EV_FIXTURE" if i == 401 else "HEATING_FIXTURE",
+                     "EV" if i == 401 else "HEATING", str(i), str(i), stamp(i))
+                    for i in range(600)
+                ),
+            )
+
+        ai._load_performance = lambda _day: {"surplusWindowsForReplay": []}
+        ai._load_health = lambda: {"status": "HEALTHY"}
+        ai._load_constrained_replay = lambda _day: {"available": False}
+        # Only external commands are stubbed; real readers and budget remain.
+        assert len(ai._timeline(day)) == 288
+        assert len(ai._ev_telemetry(day)) == 288
+        assert len(ai._ev_control_events(day)) == 1440
+        assert len(ai._quooker_events(day)) == 288
+
+        for minute in (60, 480, 720, 900, 1140, 1320):
+            clock = f"{minute // 60:02d}:{minute % 60:02d}"
+            target = (start + timedelta(minutes=minute)).astimezone(ai.LOCAL_TZ).isoformat()
+            evidence = ai.build_evidence(day, f"EV en Quooker om {clock}?")
+            selection = evidence["evidenceSelection"]
+            assert selection["mode"] == "EXPLICIT_TIME_WINDOW"
+            for field in ("timeline5m", "evTelemetry5m", "evControlEvents", "quookerEvents"):
+                assert any(p["atLocal"] == target for p in evidence[field]), (field, clock)
+            assert selection["originalCounts"]["evControlEvents"] == 1440
+            assert selection["inputBudget"]["estimatedTokens"] <= ai.MODEL_INPUT_HARD_LIMIT_TOKENS
+
+        followup = ai.build_evidence(
+            day, "Waarom dan?",
+            [{"role": "user", "content": "EV om 08:00?"}],
+        )
+        assert followup["evidenceSelection"]["mode"] == "CONTEXT_TIME_WINDOW"
+        assert any(p["sourceRevision"] == 480 for p in followup["evControlEvents"])
+        daily = ai.build_evidence(day, "Analyseer de EV vandaag")
+        selection = daily["evidenceSelection"]
+        assert selection["mode"] == "TOPIC_DAY_SCOPE"
+        assert len(daily["evControlEvents"]) <= ai.DAY_SCOPE_LIMITS["evControlEvents"]
+        assert daily["evControlEvents"][0]["sourceRevision"] == 0
+        assert daily["evControlEvents"][-1]["sourceRevision"] == 1439
+        assert daily["quookerEvents"] == []
+        assert "quookerEvents" in selection["omittedFields"]
+        assert "quookerEvents" not in selection["compactedFields"]
+        assert [p["eventType"] for p in daily["semanticEvents"]] == ["EV_FIXTURE"]
+        assert "semanticEvents" in selection["omittedFields"]
+        assert "semanticEvents" not in selection["compactedFields"]
+        generic = ai.build_evidence(day, "Analyseer de dag")
+        for field in ("timeline5m", "evTelemetry5m", "evControlEvents", "quookerEvents", "semanticEvents"):
+            assert len(generic[field]) <= ai.DAY_SCOPE_LIMITS[field]
+        assert generic["evidenceSelection"]["inputBudget"]["estimatedTokens"] <= ai.MODEL_INPUT_HARD_LIMIT_TOKENS
+
+
 def main():
+    check_dense_history()
     ai = load_module()
 
     inactive = ai._deadline_semantics(
