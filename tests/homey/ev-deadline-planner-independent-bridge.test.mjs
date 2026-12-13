@@ -46,13 +46,13 @@ function command(changes={}){
   return {...base,...changes};
 }
 
-async function scenario(cmd,connected=true){
+async function scenario(cmd,connected=true,previousIntent={}){
   const data={
     [IDS.selector]:'PI',
     [IDS.state]:JSON.stringify({
       revision:1,tesla:{connected,chargeState:connected?'plugged_in_paused':'plugged_out'}
     }),
-    [IDS.intent]:'{}',
+    [IDS.intent]:JSON.stringify(previousIntent),
     [IDS.diag]:'{}'
   };
   const Homey={
@@ -105,3 +105,35 @@ const invalidDeadline=await scenario(command({deadline:{
 }}));
 assert.equal(invalidDeadline.valid,false);
 console.log('PASS: inactive deadline cannot enable fallback');
+
+ // Same request remains forced if recalculation moves the latest start ahead.
+ for(const mode of ['PLANNER','DEADLINE_ONLY']){
+   const base=command();
+   const first=await scenario({...base,executionMode:mode});
+   assert.equal(first.policyProjection.deadlineGuardApplied,true);
+   const moved={...base,executionMode:mode,deadline:{
+     ...base.deadline,latestStartAt:iso(Date.now()+300000),remainingKWh:2
+   }};
+   const kept=await scenario(moved,true,first);
+   assert.equal(kept.policyProjection.deadlineGuardApplied,true);
+   assert.equal(kept.policyProjection.deadlineGuardLatched,true);
+   assert.equal(kept.targets.ev.phase_requested_A,10);
+   assert.equal(kept.targets.ev.phase_mode,'3P');
+   const fresh=await scenario({...moved,deadline:{...moved.deadline,requestId:'new-request'}},true,kept);
+   assert.equal(fresh.policyProjection.deadlineGuardApplied,false);
+   assert.equal(fresh.targets.ev.target_W,0);
+   const unplugged=await scenario(moved,false,kept);
+   assert.equal(unplugged.policyProjection.deadlineGuardApplied,false);
+   assert.equal(unplugged.targets.ev.target_W,0);
+   const reconnected=await scenario(moved,true,unplugged);
+   assert.equal(reconnected.policyProjection.deadlineGuardApplied,false);
+   const stale=await scenario({...moved,validUntil:iso(Date.now()-1000)},true,kept);
+   assert.equal(stale.valid,false);
+   assert.equal(stale.targets.ev.target_W,0);
+   for(const terminal of [{active:false},{remainingKWh:0},{deadlineAt:iso(Date.now()-1000)},{valid:false}]){
+     const ended=await scenario({...moved,executionMode:'PLANNER',deadline:{...moved.deadline,...terminal}},true,kept);
+     assert.equal(ended.policyProjection.deadlineGuardApplied,false);
+     assert.equal(ended.targets.ev.target_W,0);
+   }
+   console.log('PASS: '+mode+' deadline latch survives moving latestStartAt and resets safely');
+ }
