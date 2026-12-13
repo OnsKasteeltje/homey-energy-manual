@@ -111,10 +111,11 @@ const evpcRolling=(rawSamples,nowMs)=>{
 let devicesCache=null;
 const getDevice=async id=>{if(typeof Homey.devices?.getDevice==='function')return await Homey.devices.getDevice({id});if(!devicesCache)devicesCache=await Homey.devices.getDevices();return devicesCache?.[id]||null;};
 let stage='SELECTOR_READ',intentVar=null,diagVar=null,coreState=null,stateRev=null,plannerGeneratedAt=null,commandValidUntil=null,evW=0,evStatus='IDLE',wwOn=null,quooker={mode:'OFF',target_on:false,opportunity_allowed:false,modeled_power_W:1580,start_export_W:1250,stop_import_W:600,reason:'FAIL_CLOSED'},source='PI_FAIL_CLOSED',reason='UNINITIALIZED',valid=false,status='PI_BRIDGE_ERROR';
+let deadlineRequestId=null,deadlineGuardLatched=false;
 let deadlineGuardApplied=false,deadlineActive=false,deadlineTeslaConnected=false,deadlineChargeState='unknown',deadlineAt=null,latestStartAt=null,derivedLatestStartAt=null,forceFromAt=null,deadlineRemainingKWh=0,deadlineMaxA=null,deadlineOverdue=false;
 let evV2Shadow={schema:'EM2_EV_V2_ROLLING_SHADOW_V0.1',readOnly:true,samples:[],rolling5mW:null,lastSampleAt:null};
 let realtime={schema:'EM2_EV_REALTIME_EXECUTION_V0.1',eligible:false,applied:false,fallbackReason:null,envelopeSchema:null,envelopeAllowed:false,minA:0,maxA:0,p1W:null,p1AgeSec:null,chargeState:null,evActualW:null,evPowerAgeSec:null,counterfactualSurplusW:null,candidateA:null,candidateW:null,importReductionA:0,plannerTargetA:0,plannerTargetW:0,confirmedPhaseRaw:null,confirmedPhaseMode:'UNKNOWN',actualProductionPhaseCount:null,phasePolicy:null,phaseShadow:{schema:'EM2_EV_PHASE_EXECUTION_SHADOW_V0.1',mode:'OFF',requestedA:0,requestedW:0,reason:'NOT_EVALUATED',modeSinceAt:null,shadow:true,deviceWrites:false,controlWrites:false}};
-const writeDiag=async(extra={})=>{try{if(!diagVar)diagVar=await Homey.logic.getVariable({id:IDS.diag});if(!diagVar)return;const obj={schema:'EM2_PI_BRIDGE_DIAGNOSTIC_V0.2',updatedAt:new Date().toISOString(),policyRevision:POLICY,stage,status,reason,valid,stateRevision:stateRev,plannerGeneratedAt,commandValidUntil,evTargetW:evW,evTargetStatus:evStatus,wwTargetOn:wwOn,authority:'PI',persistent:true,realtime,evV2Shadow,deadlineGuard:{active:deadlineActive,teslaConnected:deadlineTeslaConnected,chargeState:deadlineChargeState,applied:deadlineGuardApplied,deadlineAt,latestStartAt,derivedLatestStartAt,forceFromAt,remainingKWh:deadlineRemainingKWh,maxA:deadlineMaxA,overdue:deadlineOverdue},...extra};await Homey.logic.updateVariable({id:IDS.diag,variable:{value:JSON.stringify(obj)}});}catch(_){}};
+const writeDiag=async(extra={})=>{try{if(!diagVar)diagVar=await Homey.logic.getVariable({id:IDS.diag});if(!diagVar)return;const obj={schema:'EM2_PI_BRIDGE_DIAGNOSTIC_V0.2',updatedAt:new Date().toISOString(),policyRevision:POLICY,stage,status,reason,valid,stateRevision:stateRev,plannerGeneratedAt,commandValidUntil,evTargetW:evW,evTargetStatus:evStatus,wwTargetOn:wwOn,authority:'PI',persistent:true,realtime,evV2Shadow,deadlineGuard:{requestId:deadlineRequestId,latched:deadlineGuardLatched,active:deadlineActive,teslaConnected:deadlineTeslaConnected,chargeState:deadlineChargeState,applied:deadlineGuardApplied,deadlineAt,latestStartAt,derivedLatestStartAt,forceFromAt,remainingKWh:deadlineRemainingKWh,maxA:deadlineMaxA,overdue:deadlineOverdue},...extra};await Homey.logic.updateVariable({id:IDS.diag,variable:{value:JSON.stringify(obj)}});}catch(_){}};
 const buildPhaseControl=()=>{
   if(!valid)return {schema:'EM2_EV_PHASE_CONTROL_V0.1',authoritative:true,mode:'OFF',requestedA:0,requestedW:0,source:'INVALID_CONTROL'};
   if(deadlineGuardApplied&&Number.isInteger(deadlineMaxA)&&deadlineMaxA>=MIN_A&&deadlineMaxA<=MAX_A){
@@ -182,7 +183,7 @@ const writeIntent=async()=>{
     deviceWrites:false,
     valid,
     status,
-    inputSemanticKey:JSON.stringify({stateRev,plannerGeneratedAt,commandValidUntil,evW,evStatus,wwOn,quooker,valid,stage,realtime,deadlineGuardApplied,deadlineTeslaConnected,deadlineChargeState,deadlineAt,forceFromAt,deadlineRemainingKWh,deadlineMaxA}),
+    inputSemanticKey:JSON.stringify({stateRev,plannerGeneratedAt,commandValidUntil,evW,evStatus,wwOn,quooker,valid,stage,realtime,deadlineRequestId,deadlineGuardLatched,deadlineGuardApplied,deadlineTeslaConnected,deadlineChargeState,deadlineAt,forceFromAt,deadlineRemainingKWh,deadlineMaxA}),
     inputRevisions:{state:stateRev,planner:plannerGeneratedAt},
     policyProjection:{
       plannerOwner:'PI',
@@ -196,6 +197,8 @@ const writeIntent=async()=>{
       commandValidUntil,
       bridgeStage:stage,
       realtime,
+      deadlineRequestId,
+      deadlineGuardLatched,
       deadlineGuardApplied,
       deadlineTeslaConnected,
       deadlineChargeState,
@@ -762,6 +765,7 @@ try{
   const dlAuthorityOK=dl.authority==='PI';
   const dlValid=dl.valid===true;
   deadlineActive=dlSchemaOK&&dlAuthorityOK&&dlValid&&dl.active===true;
+  deadlineRequestId=typeof dl.requestId==='string'&&dl.requestId.trim()?dl.requestId:null;
   deadlineChargeState=String(coreState?.tesla?.chargeState||'unknown').toLowerCase();
   deadlineTeslaConnected=(coreState?.tesla?.connected===true)||connectedState(deadlineChargeState);
   deadlineRemainingKWh=Math.max(0,num(dl.remainingKWh)||0);
@@ -780,7 +784,23 @@ try{
   let forceFromMs=Number.isFinite(explicitLatestMs)?explicitLatestMs:derivedLatestMs;if(Number.isFinite(explicitLatestMs)&&Number.isFinite(derivedLatestMs))forceFromMs=Math.min(explicitLatestMs,derivedLatestMs);
   forceFromAt=Number.isFinite(forceFromMs)?new Date(forceFromMs).toISOString():null;
   deadlineOverdue=deadlineActive&&deadlineRemainingKWh>0&&Number.isFinite(deadlineMs)&&Date.now()>=deadlineMs;
-  if(deadlineActive&&deadlineTeslaConnected&&deadlineRemainingKWh>0&&deadlineMaxA>0&&Number.isFinite(deadlineMs)&&deadlineMs>Date.now()&&Number.isFinite(forceFromMs)&&Date.now()>=forceFromMs){evW=deadlineMaxA*EV_W_PER_A;evStatus='NUMERIC_DEADLINE_TARGET';source='REMAINING_KWH_OVER_TIME_TO_DEADLINE';reason='HOMEY_EXECUTOR_DEADLINE_GUARD';deadlineGuardApplied=true;}
+  // Once forced charging starts, a moving latestStartAt must not return the
+  // same request to PV opportunity mode. Persist only via the previous valid
+  // intent; new requests, disconnects and fail-closed cycles clear the latch.
+  const priorDeadlineIntent=parse(intentVar?.value);
+  const priorDeadline=priorDeadlineIntent?.policyProjection;
+  const sameForcedRequest=deadlineRequestId!==null &&
+    priorDeadlineIntent?.schema==='EM2_POWER_INTENT_V0.2' &&
+    priorDeadlineIntent?.valid===true &&
+    priorDeadline?.plannerOwner==='PI' &&
+    priorDeadline?.deadlineRequestId===deadlineRequestId &&
+    priorDeadline?.deadlineAt===deadlineAt &&
+    priorDeadline?.deadlineGuardApplied===true;
+  const deadlineNow=Date.now();
+  if(deadlineActive&&deadlineTeslaConnected&&deadlineRemainingKWh>0&&deadlineMaxA>=MIN_A&&Number.isFinite(deadlineMs)&&deadlineMs>deadlineNow&&Number.isFinite(forceFromMs)&&(sameForcedRequest||deadlineNow>=forceFromMs)){
+    evW=deadlineMaxA*EV_W_PER_A;evStatus='NUMERIC_DEADLINE_TARGET';source='REMAINING_KWH_OVER_TIME_TO_DEADLINE';reason='HOMEY_EXECUTOR_DEADLINE_GUARD';deadlineGuardApplied=true;
+    deadlineGuardLatched=sameForcedRequest;
+  }
 
   stage='INTENT_WRITE';await writeDiag();await writeIntent();stage='INTENT_WRITE_OK';await writeDiag({result:'SUCCESS'});return true;
 }catch(e){
