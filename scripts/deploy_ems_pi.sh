@@ -30,6 +30,7 @@ PERFORMANCE_COMMAND="/usr/local/bin/ems-performance"
 CONSTRAINED_REPLAY_COMMAND="/usr/local/bin/ems-constrained-replay"
 HEALTH_COMMAND="/usr/local/bin/ems-health"
 SYSTEMD="$REPO/deploy/systemd"
+INSTALLED_SYSTEMD="/etc/systemd/system"
 CADDY_DROPIN_SOURCE="$REPO/deploy/systemd-dropins/caddy.service.d/10-tailscale-retry.conf"
 CADDY_DROPIN_TARGET="/etc/systemd/system/caddy.service.d/10-tailscale-retry.conf"
 BACKUP_ROOT="/home/jeroen/ems/backup"
@@ -90,6 +91,14 @@ else
     bash "$REPO/scripts/ems_architecture_gate.sh"
 fi
 
+echo "=== OPTIONAL INTEGRATION STATE DIRECTORY ==="
+for unit in ems-connectlife-oven.service ems-pv-cloud-shadow.service; do
+    if [[ -f "$INSTALLED_SYSTEMD/$unit" && ! -d "$RUNTIME/state" ]]; then
+        echo "ERROR: $unit requires missing $RUNTIME/state (restore host-owned state before deployment)"
+        exit 1
+    fi
+done
+
 echo
 BACKUP="$BACKUP_ROOT/runtime-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP"
@@ -135,6 +144,7 @@ UNMANAGED="$(
             -not -path './history/*' \
             -not -path './forecast/*' \
             -not -path './thermal/*' \
+            -not -path './state/*' \
             -not -path './planner/warm-water/*' \
             -not -path './status-api/*' \
             -not -path './web-data-api/*' \
@@ -149,7 +159,7 @@ UNMANAGED="$(
         || true
 )"
 
-if echo "$UNMANAGED" | grep -E '^\\+' | grep -v '^+++ ' >/dev/null; then
+if echo "$UNMANAGED" | grep -E '^\+' | grep -v '^+++ ' >/dev/null; then
     echo "ERROR: unmanaged files exist in runtime."
     echo "Deployment aborted to prevent accidental deletion."
     echo
@@ -168,7 +178,7 @@ HISTORY_UNMANAGED="$(
         || true
 )"
 
-if echo "$HISTORY_UNMANAGED" | grep -E '^\\+' | grep -v '^+++ ' >/dev/null; then
+if echo "$HISTORY_UNMANAGED" | grep -E '^\+' | grep -v '^+++ ' >/dev/null; then
     echo "ERROR: unmanaged files exist in runtime/history."
     echo "Deployment aborted to prevent accidental deletion."
     echo
@@ -187,7 +197,7 @@ FORECAST_UNMANAGED="$(
         || true
 )"
 
-if echo "$FORECAST_UNMANAGED" | grep -E '^\\+' | grep -v '^+++ ' >/dev/null; then
+if echo "$FORECAST_UNMANAGED" | grep -E '^\+' | grep -v '^+++ ' >/dev/null; then
     echo "ERROR: unmanaged files exist in runtime/forecast."
     echo "Deployment aborted to prevent accidental deletion."
     echo
@@ -210,7 +220,7 @@ HONEYWELL_UNMANAGED="$(
         || true
 )"
 
-if echo "$HONEYWELL_UNMANAGED" | grep -E '^\\+' | grep -v '^+++ ' >/dev/null; then
+if echo "$HONEYWELL_UNMANAGED" | grep -E '^\+' | grep -v '^+++ ' >/dev/null; then
     echo "ERROR: unmanaged files exist in runtime/tools/honeywell."
     echo "Deployment aborted to protect Honeywell runtime state and credentials."
     echo
@@ -250,7 +260,7 @@ STATUS_UNMANAGED="$(
         || true
 )"
 
-if echo "$STATUS_UNMANAGED" | grep -E '^\\+' | grep -v '^+++ ' >/dev/null; then
+if echo "$STATUS_UNMANAGED" | grep -E '^\+' | grep -v '^+++ ' >/dev/null; then
     echo "ERROR: unmanaged files exist in runtime/status-api."
     echo "Deployment aborted to prevent accidental deletion."
     echo
@@ -332,6 +342,7 @@ echo "PASS: runtime contains no unmanaged source files"
 echo
 echo "=== DEPLOY RUNTIME SOURCE ==="
 # tools/, homey-deploy/ and status-api/ are managed separately below.
+# state/ contains host-owned ConnectLife and PV cloud observations, not source.
 # thermal/ contains derived operational artifacts (including quatt-current.json)
 # produced by target-structure integrations and is not repository-managed source.
 # Exclude these complete directories so rsync --delete never removes protected
@@ -342,6 +353,7 @@ rsync -a --delete \
     --exclude='history/' \
     --exclude='forecast/' \
     --exclude='thermal/' \
+    --exclude='/state/' \
     --exclude='status-api/' \
     --exclude='web-data-api/' \
     --exclude='analysis-api/' \

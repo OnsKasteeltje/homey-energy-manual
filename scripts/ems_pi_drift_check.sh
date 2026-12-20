@@ -29,6 +29,7 @@ TARGET_ALPHAESS_RUNTIME="$RUNTIME/integrations/alphaess"
 PERFORMANCE_COMMAND="/usr/local/bin/ems-performance"
 HEALTH_COMMAND="/usr/local/bin/ems-health"
 SYSTEMD="$REPO/deploy/systemd"
+INSTALLED_SYSTEMD="/etc/systemd/system"
 CADDY_DROPIN_SOURCE="$REPO/deploy/systemd-dropins/caddy.service.d/10-tailscale-retry.conf"
 CADDY_DROPIN_TARGET="/etc/systemd/system/caddy.service.d/10-tailscale-retry.conf"
 RETIRED_FORECAST_UNITS=(
@@ -62,6 +63,14 @@ echo "Runtime:   $RUNTIME"
 echo
 
 FAIL=0
+
+echo "=== OPTIONAL INTEGRATION STATE DIRECTORY ==="
+for unit in ems-connectlife-oven.service ems-pv-cloud-shadow.service; do
+    if [[ -f "$INSTALLED_SYSTEMD/$unit" && ! -d "$RUNTIME/state" ]]; then
+        echo "MISSING: $RUNTIME/state required by $unit"
+        FAIL=1
+    fi
+done
 
 echo "=== SOURCE FILES ==="
 while IFS= read -r rel; do

@@ -328,6 +328,24 @@ The Pi-owned read-only collector under `services/pi/integrations/pv_cloud/` is r
 
 
 
+### Host-owned integration state — deployment safety (13 December 2026 incident)
+
+The optional ConnectLife oven and PV Cloud collectors both require
+`/home/jeroen/ems/runtime/state/` for their local observation artifacts. This is
+host-managed state, never repository-managed source. The 13 December deployment
+removed that directory: the pre-deployment backup contained it, but the
+generic `rsync --delete` did not protect it and five unmanaged-file guards used
+an incorrectly escaped plus-sign pattern. Both integrations consequently failed
+with systemd `226/NAMESPACE`, interrupting oven telemetry and GoodWe SEMS+
+historical coverage. The corrected deploy excludes this top-level directory from
+the source mirror and its unmanaged-file inventory; all unmanaged-file guards
+must reject actual unexpected additions before destructive synchronization.
+When either optional local unit is installed, deploy preflight and drift
+validation must fail if its state directory is missing. Restore the host-owned
+directory with its existing ownership and mode before deployment; stale backup
+observations are not fresh evidence. No automatic service activation, cloud
+backfill, or controller change is part of this deployment correction.
+
 ### ConnectLife oven read-only service — operational recovery (24 October 2026)
 
 The ConnectLife oven integration remains a separate, read-only Pi adapter with no planner or actuator authority. On 24 October, `ems-connectlife-oven.service` recovered from a missing `/home/jeroen/ems/runtime/state` directory (`226/NAMESPACE`) and from an incomplete ConnectLife account registration (`206001`), resolved in the official app by completing the user's address. Successful subsequent oven reads produced fresh `EMS_OVEN_STATE_V0.1` output in `oven-state.json`. No Pi runtime logic or systemd code changed. See `docs/architecture/connectlife-integration.md` and `services/pi/integrations/connectlife/README.md` for recovery details.
