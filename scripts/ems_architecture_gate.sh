@@ -411,6 +411,9 @@ grep -q 'services/pi/integrations/honeywell/' "$HONEYWELL_DOC" || fail "Honeywel
 grep -q '/home/jeroen/ems/runtime/tools/honeywell/' "$HONEYWELL_DOC" || fail "Honeywell runtime compatibility path missing from architecture document"
 pass "Honeywell target-structure deployment preserves host-local runtime state"
 
+python3 tests/deploy/test_runtime_state_preservation_contract.py || fail "Runtime state preservation deployment regression failed"
+pass "Pi deployment protects optional integration state and detects unmanaged files"
+
 grep -Fq -- "-not -path './thermal/*'" "$PI_DEPLOY" || fail "generic Pi deploy unmanaged-file check must ignore derived runtime/thermal state"
 grep -Fq -- "--exclude='thermal/'" "$PI_DEPLOY" || fail "generic Pi rsync must preserve derived runtime/thermal state"
 grep -q 'load_optional_json(QUATT_FILE' "$HEATING_V03_RUNNER" || fail "Heating V0.3 runner must fail closed on unavailable Quatt artifact"
