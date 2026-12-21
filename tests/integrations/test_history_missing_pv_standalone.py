@@ -37,6 +37,91 @@ def fixtures(path):
 
 
 class HistoryKissTest(unittest.TestCase):
+    def test_solaredge_source_cutover_preserves_p1_and_sems(self):
+        # Exercise archive -> derived interval as one regression, including
+        # a rollback to a legacy snapshot and a later official-source baseline.
+        from test_history_archive_counters import _create_db, _load_archive
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "counter.sqlite"
+            _create_db(path)
+            archive = _load_archive()
+            samples = [
+                ("2026-11-03T10:13:00.052Z", 17812.236, None),
+                ("2026-11-03T10:18:00.052Z", 17812.324, None),
+                ("2026-11-03T10:23:00.052Z", 17812.324, None),
+                ("2026-12-21T08:45:00Z", 17812.324, None),
+                ("2026-12-21T08:50:00Z", 18017.346, 2),
+                ("2026-12-21T08:55:00Z", 18017.356, 2),
+                ("2026-12-21T09:00:00Z", 17812.324, None),
+                ("2026-12-21T09:05:00Z", 18017.366, 2),
+                ("2026-12-21T09:10:00Z", 18017.386, 2),
+            ]
+            for i, (stamp, energy, epoch) in enumerate(samples):
+                pv = {"solaredge_energy_kwh": energy}
+                if epoch is not None:
+                    pv["solaredge_source_epoch"] = epoch
+                archive.archive_state_history({
+                    "meta": {"source_sample_at": stamp,
+                             "min_publish_interval_sec": 300},
+                    "grid": {"energy_import_kwh": 100 + 0.1 * i,
+                             "energy_export_kwh": 50 + 0.02 * i},
+                    "pv": pv,
+                    "balance": {"control_gate": {"grid_measurement_valid": True}},
+                }, path)
+            # Duplicate timestamp from official app must not tag an old row.
+            archive.archive_state_history({
+                "meta": {"source_sample_at": samples[3][0]},
+                "pv": {"solaredge_energy_kwh": 18017.346,
+                       "solaredge_source_epoch": 2},
+            }, path)
+            with sqlite3.connect(path) as db:
+                db.execute("""
+                    CREATE TABLE goodwe_sems_curve_15m (
+                        slot_start_utc TEXT, energy_kwh REAL,
+                        coverage_seconds INTEGER
+                    )
+                """)
+                db.executemany("INSERT INTO goodwe_sems_curve_15m VALUES (?, ?, 900)", [
+                    ("2026-12-21T08:45:00+00:00", 0.3),
+                    ("2026-12-21T09:00:00+00:00", 0.3),
+                ])
+            builder.build(path)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("""
+                    SELECT COUNT(*) FROM measurements x
+                    JOIN metrics m ON m.id=x.metric_id
+                    WHERE m.metric_key='solaredge_source_epoch'
+                """).fetchone()[0], 4)
+                legacy = db.execute("""
+                    SELECT SUM(pv_solaredge_kwh) FROM house_energy_intervals
+                    WHERE end_ts_utc <= '2026-11-03T10:18:00.052Z'
+                """).fetchone()[0]
+                self.assertAlmostEqual(legacy, 0.088)
+                rows = db.execute("""
+                    SELECT end_ts_utc, import_kwh, export_kwh, pv_solaredge_kwh,
+                           pv_goodwe_sems_kwh, pv_total_kwh, pv_quality, p1_quality
+                    FROM house_energy_intervals
+                    WHERE start_ts_utc >= '2026-12-21T08:45:00Z'
+                    ORDER BY end_ts_utc
+                """).fetchall()
+                self.assertEqual(len(rows), 5)
+                for row, expected in zip(rows, (None, 0.01, None, None, 0.02)):
+                    _, imp, exp, se, gw, pv, pv_quality, p1_quality = row
+                    self.assertAlmostEqual(imp, 0.1)
+                    self.assertAlmostEqual(exp, 0.02)
+                    self.assertAlmostEqual(gw, 0.1)
+                    self.assertEqual(p1_quality, "observed")
+                    if expected is None:
+                        self.assertIsNone(se)
+                        self.assertIsNone(pv)
+                        self.assertEqual(pv_quality, "gap")
+                    else:
+                        self.assertAlmostEqual(se, expected)
+                        self.assertAlmostEqual(pv, expected + 0.1)
+                        self.assertEqual(pv_quality, "estimated")
+
+
     def test_mixed_timestamp_precision_keeps_correct_order(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "counter.sqlite"

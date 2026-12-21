@@ -8,6 +8,36 @@
 **Verified against:** GitHub `main`, current Pi control architecture, 2026-09-13 Homey/Pi production validation, 2026-09-14 history-chain incident analysis, 2026-09-15 Honeywell read-only recovery/validation and Heating Preheat V0.2 shadow consolidation, 2026-09-17 energy-state website publication recovery, and 2026-09-18 WW BOILER→CV manual-source validation / seasonal-advisor cadence alignment, and 2026-09-19 Homey Core v0.11p schema 2.13 state-contract cutover, plus 2026-10-02 EV Bridge v1.5.4 phase/current cutover, 2026-10-03 v1.5.7 predictive-current promotion, 2026-10-04 historical EV-control reason validation, and 2026-10-04 v1.5.8 production PV-capture tuning, plus 2026-10-06 forecast transport/cadence hardening, and 2026-10-13 private iPhone web-app cutover  
 **Repository:** `OnsKasteeltje/homey-energy-manual`  
 
+### SolarEdge Homey source recovery — staged migration (21 December 2026)
+
+The legacy Homey SolarEdge integration stopped updating on 3 November 2026
+(HTTP 410; final counter change archived at 10:18:00.052 UTC, 17812.324 kWh).
+The replacement official Homey SolarEdge inverter was observed available with
+live power and a lifetime `meter_power` counter (18017.346 kWh at inspection).
+The 205.022 kWh difference is not a measured interval or a daily backfill.
+
+Source change: retain the existing Core flow/card and state schema 2.13;
+use the official inverter ID and lifetime capability and publish the additive
+`pv.solaredge_source_epoch=2` alongside the raw counter. No new device writer,
+control authority, polling service or Modbus connection is introduced.
+The Pi archive persists the epoch alongside newly archived SolarEdge counters.
+The derived history retains pre-incident data, treats unmarked SolarEdge
+samples after the last known legacy change as missing (not zero), and never
+takes an energy difference or redistributes a plateau across source epochs.
+The first official-source sample is only a baseline, including after rollback.
+P1 and complete GoodWe SEMS quarters remain independently available; total PV
+and house energy are unknown where required SolarEdge evidence is missing.
+Raw measurements remain unchanged. No historical daily SolarEdge data is invented.
+
+Deployment order: deploy and verify the Pi history builder and restart the
+status API so it archives the marker; rebuild the derived history and check
+the incident window; only then dry-run and explicitly apply the targeted
+Core deployment with backup and exact readback. Verify current source
+timestamps and two consecutive archived official-source counter samples.
+Until that proof, this is a staged correction, not a live recovery.
+Follow the existing Pi-to-Homey flow deployment contract. Do not remove the
+legacy device or rollback flow during this cutover.
+
 ### Uptime Kuma observability — opt-in source proposal (21 November 2026)
 
 The existing local Docker Uptime Kuma deployment was upgraded to 2.5.12 and

@@ -26,3 +26,7 @@ De documenten over eerdere live baselines, waaronder `docs/architecture/homey-ru
 Pas de bestaande productieflow pas aan na volledige live-HomeyScript-readback, vergelijking met de repositorybron en een gerichte regressietest. Behoud de bestaande rollback-flow en voer geen tweede Core-writer of Core-trigger in.
 
 Bij een Core-wijziging altijd de actuele Homey-flow lezen; bouw de volledige productiecode nooit terug op vanuit oudere patches.
+
+## SolarEdge-bronmigratie (21 december 2026; staged)
+
+De nieuwe officiële Homey-omvormer gebruikt `measure_power` en `meter_power` (lifetime kWh), niet `meter_power.total`. De Core-payload krijgt `pv.solaredge_source_epoch=2` zodat de Pi de eerste tellerstand als baseline herkent. Eerst Pi-archivering en historische bescherming deployen en verifiëren; daarna pas de bestaande Core-flow gericht dry-run/apply met backup en readback. Zie CURRENT-EMS-STATE.md voor de incidentgrens en de historiekregels. Geen tweede flow en geen fysieke writes.

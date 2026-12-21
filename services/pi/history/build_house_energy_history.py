@@ -17,6 +17,9 @@ GAP_MULTIPLIER = 1.5
 SEMS_CUTOVER_UTC = datetime(2026, 10, 24, 22, tzinfo=timezone.utc)
 # SHADOW needs 720 s; canonical balance requires a full 900 s.
 SEMS_REQUIRED_SECONDS = 900
+# Last archived counter change before the old Homey SolarEdge API stopped.
+SOLAREDGE_LEGACY_LAST_UTC = datetime(2026, 11, 3, 10, 18, 0, 52000, tzinfo=timezone.utc)
+SOLAREDGE_OFFICIAL_EPOCH = 2
 
 COUNTERS = (
     ("grid_p1", "energy_import_kwh", "import_kwh"),
@@ -57,7 +60,10 @@ def _counter_rows(con):
                {", ".join(quality_parts)},
                MAX(CASE WHEN x.quality='held'
                         AND d.device_key NOT IN ('pv_goodwe4200','pv_goodwe2000')
-                        THEN 1 ELSE 0 END) AS core_held_input
+                        THEN 1 ELSE 0 END) AS core_held_input,
+               MAX(CASE WHEN d.device_key='pv_solaredge'
+                        AND m.metric_key='solaredge_source_epoch'
+                        THEN x.value_real END) AS se_source_epoch
         FROM measurements x
         JOIN devices d ON d.id=x.device_id
         JOIN metrics m ON m.id=x.metric_id
@@ -65,6 +71,7 @@ def _counter_rows(con):
           AND x.quality IN ('observed','held')
           AND (
             {" OR ".join("(d.device_key=? AND m.metric_key=?)" for _ in COUNTERS)}
+            OR (d.device_key='pv_solaredge' AND m.metric_key='solaredge_source_epoch')
           )
         GROUP BY x.ts_utc
         ORDER BY julianday(x.ts_utc), x.ts_utc
@@ -100,7 +107,16 @@ def _prepare_counter_rows(rows):
         values = rest[:value_count]
         pv_held = rest[value_count:value_count + pv_count]
         stamp = _parse_utc(ts)
-        if any(value is None for value in values[:3]):
+        epoch = rest[value_count + pv_count + 1]
+        if stamp > SOLAREDGE_LEGACY_LAST_UTC:
+            # Unknown or rolled-back legacy source is missing, not zero.
+            # Keep P1 and complete SEMS quarters independently available.
+            if epoch != SOLAREDGE_OFFICIAL_EPOCH:
+                values[2] = None
+        elif values[2] is not None and epoch is None:
+            epoch = 1  # verified legacy history
+        required = 2 if stamp > SOLAREDGE_LEGACY_LAST_UTC else 3
+        if any(value is None for value in values[:required]):
             continue
         if stamp < SEMS_CUTOVER_UTC and any(value is None for value in values):
             continue
@@ -113,6 +129,7 @@ def _prepare_counter_rows(rows):
                        for value in values],
             "pv_held": [bool(value) for value in pv_held],
             "has_held_core": bool(rest[value_count + pv_count]),
+            "se_epoch": epoch if values[2] is not None else None,
             "pv_estimated_interval": False,
         })
 
@@ -125,6 +142,8 @@ def _prepare_counter_rows(rows):
             previous_value = raw_values[index - 1]
             current_value = raw_values[index]
             if current_value is None or previous_value is None:
+                continue
+            if pv_offset == 0 and prepared[index]["se_epoch"] != prepared[index - 1]["se_epoch"]:
                 continue
             if pv_offset and _parse_utc(prepared[index]["ts"]) >= SEMS_CUTOVER_UTC:
                 continue
@@ -147,7 +166,9 @@ def _prepare_counter_rows(rows):
                 # Sub-second duplicate snapshots are coalesced later by the
                 # interval builder and must not turn a normal next-sample
                 # counter increment into an estimated plateau.
-                if not same_value or sample_gap < 1.0:
+                if (not same_value or sample_gap < 1.0
+                        or (pv_offset == 0 and prepared[plateau_start - 1]["se_epoch"]
+                            != prepared[plateau_start]["se_epoch"])):
                     break
                 plateau_start -= 1
 
@@ -298,14 +319,18 @@ def build(db_path=DB):
                     bool(has_held_input),
                     bool(has_held_core),
                     values,
+                    row["se_epoch"],
                 )
                 continue
 
-            prev_ts, prev_resolution, prev_has_held_input, prev_held_core, prev_values = previous
+            prev_ts, prev_resolution, prev_has_held_input, prev_held_core, prev_values, prev_se_epoch = previous
             begin, end = _parse_utc(prev_ts), _parse_utc(ts)
             elapsed_seconds = (end - begin).total_seconds()
             deltas = tuple(cur - old if cur is not None and old is not None else None
                            for cur, old in zip(values, prev_values))
+            if prev_se_epoch != row["se_epoch"]:
+                # First reading from a different source is a baseline only.
+                deltas = deltas[:2] + (None,) + deltas[3:]
             sems_mode = begin >= SEMS_CUTOVER_UTC
             active_deltas = deltas[:3] if sems_mode else deltas
 
@@ -406,7 +431,7 @@ def build(db_path=DB):
                         )
                     if reason:
                         pv_quality = "discontinuity"
-                    elif gw_sems is None:
+                    elif gw_sems is None or se is None:
                         pv_quality = "gap"
                     else:
                         pv_quality = "estimated"
@@ -457,7 +482,7 @@ def build(db_path=DB):
                       pv_quality, reason))
                 written += 1
             previous = (ts, source_resolution_seconds, bool(has_held_input),
-                        bool(has_held_core), values)
+                        bool(has_held_core), values, row["se_epoch"])
 
         con.commit()
         estimated_intervals = sum(

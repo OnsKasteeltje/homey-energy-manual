@@ -406,6 +406,23 @@ def archive_state_history(payload, db_path=HISTORY_DB):
                     (counter_ts, device_id, counter_metric_ids[metric_key], value, quality, counter_resolution),
                 )
                 inserted += cur.rowcount
+                # Epoch identifies the physical telemetry source, not freshness.
+                # Write it only with the newly inserted lifetime counter at
+                # the same timestamp; never relabel an existing legacy sample.
+                if (cur.rowcount and device_key == "pv_solaredge"
+                        and metric_key == "energy_produced_kwh"
+                        and type(_value_at(payload, ("pv", "solaredge_source_epoch"))) is int
+                        and _value_at(payload, ("pv", "solaredge_source_epoch")) == 2):
+                    epoch_metric_id = _ensure_metric(
+                        con, "solaredge_source_epoch", "number"
+                    )
+                    marker = con.execute("""
+                        INSERT OR IGNORE INTO measurements
+                        (ts_utc, device_id, metric_id, value_real, quality,
+                         source_resolution_seconds)
+                        VALUES (?, ?, ?, 2, 'observed', ?)
+                    """, (counter_ts, device_id, epoch_metric_id, counter_resolution))
+                    inserted += marker.rowcount
 
         # Existing Core push already includes Quatt request/flame. Do not infer
         # flame from request, operating mode, gas counter or missing values.
