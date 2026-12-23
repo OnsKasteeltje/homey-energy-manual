@@ -31,6 +31,10 @@ assert problems(6, "Quatt 98 kWh, ALWAYS_ON_LOAD 65 kWh.", "2026-12-23") == [
     "interne code: ALWAYS_ON_LOAD"]
 assert problems(6, "**Quatt** 98 kWh", "2026-12-23") == ["sterretjes: **"]
 assert problems(10, "Er was 643 W.", "2026-12-07")
+assert problems(3, "Om 17:00, 17:30 en 19:10.", "2026-12-13")
+assert not problems(
+    8, "De VitaPower leverde 4,1 kWh. Hij nam 10,9 kWh op; 6,8 kWh was eigen verbruik.",
+    "2026-12-23")
 assert not problems(5, "Waarschijnlijk wel, maar niet met zekerheid.", "2026-12-22")
 assert not problems(4, "De Tesla: 14,6 kWh. Daarna de Quatt met 12,6 kWh.", "2026-12-22")
 assert not problems(14, "Waarschijnlijk niet: december gaf 3 kWh overschot.", "2026-12-23")

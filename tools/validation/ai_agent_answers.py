@@ -34,7 +34,7 @@ CASES = [
     {"question": "Waarom stopte het laden op 20 december om 19:10?",
      "date": "2026-12-20", "must": [r"deadline", r"0,5"]},
     {"question": "Welke deadlines zijn op 13 december niet gehaald?",
-     "date": "2026-12-13", "must": [r"17[:.]00", r"18[:.]30", r"19[:.]10"]},
+     "date": "2026-12-13", "must": [r"17[:.]00", r"18[:.]30", r"19[:.]10"], "never": [r"17[:.]30"]},
     {"question": "Wat was op 22 december de hoogste verbruiker?",
      "date": "2026-12-22", "must": [r"tesla", r"14,6", r"quatt"]},
     {"question": "Laadde de Tesla op 22 december om 11:30?",
@@ -46,7 +46,7 @@ CASES = [
      "date": TODAY, "must": [r"\d\s*%"]},
     {"question": "Hoeveel energie heeft de VitaPower gebruikt de afgelopen week?",
      "date": TODAY, "must": [
-         r"ontla|gelever|afgegev", r"opgenomen|geladen|nam|op te laden|inging",
+         r"ontla|lever|afgegev|gaf", r"opgenomen|geladen|nam|op te laden|inging",
          r"eigen verbruik|verlie"]},
     {"question": "Wat deed de VitaPower op 3 december?",
      "date": "2026-12-03", "must": [r"wissel|afwissel|herhaald|steeds"],

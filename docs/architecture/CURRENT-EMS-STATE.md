@@ -1580,6 +1580,10 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
+AI local times (23 December 2026; source change, Pi deployment pending): all times in
+the evidence are converted to local time before the model call. The model once reported
+a deadline of 18:30 as 17:30. Stored data is unchanged.
+
 AI answer check (23 December 2026): `tools/validation/ai_agent_answers.py` asks the
 running agent 15 fixed questions and checks the answers. It is started by hand only.
 
