@@ -425,7 +425,8 @@ def check_consumer_overview():
             con.executescript("""
                 INSERT INTO devices(id,device_key) VALUES(50,'battery_alphaess');
                 INSERT INTO metrics(id,metric_key) VALUES
-                    (50,'energy_delivered_kwh'),(51,'battery_ac_power_w');
+                    (50,'energy_delivered_kwh'),(51,'battery_ac_power_w'),
+                    (52,'energy_export_kwh');
                 CREATE TABLE house_energy_intervals(
                     start_ts_utc TEXT, end_ts_utc TEXT, house_kwh REAL,
                     pv_total_kwh REAL, quality TEXT);
@@ -439,6 +440,10 @@ def check_consumer_overview():
                 con.execute(
                     "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
                     " VALUES(?,5,50,?)", (ai._iso_z(start - timedelta(minutes=2)), reading))
+                con.execute(
+                    "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
+                    " VALUES(?,1,52,?)",
+                    (ai._iso_z(start - timedelta(minutes=2)), 503 if item > day else 500))
                 reading += meter.get(item, 0)
                 recorded = {date(2026, 12, 15): 11.2, date(2026, 12, 16): 7.1, day: 6.6}
                 tesla = recorded.get(item, 0) * 1000 / 24
@@ -469,10 +474,13 @@ def check_consumer_overview():
     week = result["last7Days"]
     assert week["houseWithoutBatteryKWh"] is None
     assert "OTHER" in week["unknown"] and week["incompleteDays"] == {}
+    # Quarter averages hide short export peaks; the surplus must include the meter.
+    assert result["solar"]["last7Days"]["surplusKWh"] == 3
+    assert result["solar"]["last7Days"]["exportKWh"] == 3
     # Solar production is known for one day; that must not become a week total.
     solar = result["solar"]
     assert (solar["last7Days"]["pvKWh"], solar["last7Days"]["pvKnownDays"]) == (None, 1)
-    assert solar["days"][-1] == {"date": "2026-12-22", "pvKWh": 2.4, "surplusKWh": 0}
+    assert solar["days"][-1] == {"date": "2026-12-22", "pvKWh": 2.4, "surplusKWh": 3}
     assert solar["thisCalendarMonth"]["fromDate"] == "2026-12-01"
     # The shifted days match together; only the 22nd misses recorded power.
     assert result["teslaDataGaps"] == [
@@ -550,7 +558,7 @@ def check_quatt_performance():
             con.executescript("""
                 INSERT INTO metrics(id,metric_key) VALUES (70,'hp1_thermal_power_w'),
                     (71,'hp2_thermal_power_w'),(72,'outside_temperature_c'),
-                    (73,'gas_meter_m3');
+                    (73,'gas_meter_m3'),(74,'supervisory_control_mode');
             """)
             meter = 1000.0
             for back in range(40, -1, -1):
@@ -558,7 +566,10 @@ def check_quatt_performance():
                 start = ai._bounds(item)[0]
                 con.execute(
                     "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
-                    " VALUES(?,1,73,?)", (ai._iso_z(start - timedelta(minutes=3)), meter))
+                    " VALUES(?,1,73,?)",
+                    # On most days the last gas was used hours before midnight.
+                    (ai._iso_z(start - timedelta(hours=3 if back % 2 else 0, minutes=3)),
+                     meter))
                 meter += 5 if item in cold else 1
                 ratio = 2.2 if item in cold else 3.0 if item == faulty else 4.0
                 for quarter in range(56 if back == 0 else 96):
@@ -571,16 +582,29 @@ def check_quatt_performance():
                             "INSERT INTO measurements_15m(slot_start_utc,device_id,"
                             "metric_id,value_avg,energy_wh) VALUES(?,7,?,?,?)",
                             (at, metric, average, energy))
+                    con.execute(
+                        "INSERT INTO measurements_15m(slot_start_utc,device_id,metric_id,"
+                        "value_avg,value_min,value_max) VALUES(?,7,74,?,?,?)",
+                        (at, *((3, 3, 3) if item in cold and quarter < 48
+                               else (2, 1, 3) if item in cold and quarter < 52
+                               else (0, 0, 0))))
         result = ai._quatt_performance(day, now)
 
     days = {item["fromDate"]: item for item in result["days"]}
     chilly = days["2026-12-21"]
     assert (chilly["heatPerKWh"], chilly["assessment"]) == (2.2, "NORMAL")
     assert (chilly["electricKWh"], chilly["heatKWh"], chilly["gasM3"]) == (19.2, 42.2, 5)
+    # 12.5 hours asked; 4 m3 above the usual 1 m3 of hot water is about 35 kWh.
+    assert chilly["boiler"] == {
+        "requestHours": 12.5, "heatKWhEstimate": 35, "sharePctEstimate": 45}
+    assert result["hotWaterGasPerDayM3"] == 1
+    assert days["2026-12-20"]["boiler"] == {
+        "requestHours": 0, "heatKWhEstimate": 0, "sharePctEstimate": 0}
     bad = days["2026-12-22"]
     assert (bad["heatPerKWh"], bad["deviationPct"]) == (3, -25)
     assert bad["assessment"] == "WORSE_THAN_NORMAL"
     assert days["2026-12-20"]["assessment"] == "NORMAL"
+    # The last gas reading of today is over 12 hours old.
     assert days["2026-12-23"]["coveragePct"] == 100 and days["2026-12-23"]["gasM3"] is None
     assert result["previousCalendarWeek"]["fromDate"] == "2026-12-14"
     assert [row["outsideFromC"] for row in result["normalByOutsideTemperature"]] == [-3, 3]

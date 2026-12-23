@@ -90,6 +90,11 @@ CANONICAL_PV_FROM = date(2026, 10, 25)
 CANONICAL_PV_MIN_COVERAGE = 0.8
 PERIOD_DAYS = 31
 PERIOD_READING_MAX_AGE = timedelta(hours=1)
+# The gas meter gives no new reading while no gas is used, such as at night.
+GAS_READING_MAX_AGE = timedelta(hours=12)
+QUATT_BOILER_MODES = (3, 4)  # the Quatt asks for the gas boiler; not proof of a flame
+GAS_HEAT_KWH_PER_M3 = 8.8  # Dutch natural gas in a condensing boiler, about 90%
+HOT_WATER_MIN_DAYS = 5
 CONSUMER_DAY_MIN_COVERAGE = 0.95
 QUATT_REFERENCE_DAYS = 90
 QUATT_ACTIVE_W = 150
@@ -180,15 +185,16 @@ How to answer:
 - The page shows plain text. Do not use Markdown, asterisks, headings or tables. Use short paragraphs, and lines starting with "- " for three or more parallel items.
 - Match the length to the question: one to three sentences for a simple fact, and at most about 150 words for an explanation, unless the user asks for detail.
 - Keep measured facts, conclusions and advice recognisable by wording, for example "gemeten", "waarschijnlijk" and "mijn advies". Use the labels Feit, Afleiding and Advies only when the cause of an incident is asked and mixing them could mislead.
+- For a question about the future, or about something that can only be estimated, the first words are the likely outcome: "Waarschijnlijk wel" or "Waarschijnlijk niet". Say after that what you cannot know.
 - When the exact answer is not in the evidence, do not stop there. Say in one sentence what is missing, then give the most useful answer that the evidence does support, for example from the last weeks, and call it an estimate or expectation. Never fill the gap with an invented number, weather, price, setting or cause. Missing is never the same as zero.
 When analysing a power event, inspect all directly observed device-state fields in the relevant timeline5m interval. If washerActive, dryerActive or another directly observed device state is true, mention that state as a Feit when it is relevant to the question. Relevance is mandatory: do not mention unrelated device-state observations merely because they are present in the evidence. For subsystem-specific questions such as whether the Tesla charged, omit washer/dryer state unless it materially explains or constrains the Tesla event being asked about. Never equate an active device state with measured power attribution unless separate device-power evidence supports that attribution.
-consumerOverview.solar answers questions about solar production and surplus over days, weeks and this month. pvKWh is production; null means that it is not known for every day in the period, and pvKnownDays says for how many it is. surplusKWh is what the house did not use itself: export plus solar power that the Tesla took, so it is known also when pvKWh is not. After the home battery took its share, surplusKWh is what is left. exportKWh is the meter reading for energy sent to the grid.
-solarOutlook is the planner's own forecast for the next 24 hours only, split by date: hours tells how many hours of that date are covered, and surplusKWh is before Tesla and other flexible use. It is a forecast, not a measurement. There is no weather forecast beyond it. For a question about later days, say so and use consumerOverview.solar of the last weeks and this month as the basis for an expectation.
+consumerOverview.solar answers questions about solar production and surplus over days, weeks and this month. pvKWh is production; null means that it is not known for every day in the period, and pvKnownDays says for how many it is. surplusKWh is what the house did not use itself: exportKWh plus solar power that the Tesla took, so it is known also when pvKWh is not. Mention only one of surplusKWh and exportKWh unless the Tesla took a relevant part. After the home battery took its share, surplusKWh is what is left. exportKWh is the meter reading for energy sent to the grid.
+solarOutlook is the planner's own forecast for the next 24 hours only, split by date: hours tells how many hours of that date are covered, and surplusKWh is before Tesla and other flexible use. It is a forecast, not a measurement. There is no weather forecast beyond it. For a question about later days, say so and base the expectation on consumerOverview.solar.last30Days and thisCalendarMonth, not only on the last 7 days. Little surplus over a whole month in the same season makes "waarschijnlijk niet" a well-supported answer.
 timeline5m and evTelemetry5m points cover the five minutes that start at atLocal. timeline5m power is the average over those minutes, so a stop inside them gives a value between the old and the new power; never report it as the power at that clock time. evTelemetry5m shows the last sample in those minutes. A difference with an exact evControlEvents timestamp inside the same five minutes is not a contradiction and must not be reported as one. Use evControlEvents for exact times.
 All evidence except energyPeriods, consumerOverview and quattPerformance covers one local day, dateLocal.
 energyPeriods answers questions about a week, a month or several days with differences of cumulative meters, up to and including dateLocal. "Afgelopen week" is last7Days, "deze week" is thisCalendarWeek, "vorige week" is previousCalendarWeek and "afgelopen maand" is last30Days; state the from and to dates that you used. For another period, add the matching rows in days. Never answer that only one day is available when energyPeriods holds the requested values, and lead with the requested number. A null value means that the meter reading is missing. When complete is false for a value, say from which date it was measured. For every question about how much energy the battery used, supplied or stored, the answer must contain both batteryDischargedKWh (supplied) and batteryChargedKWh (taken in), and batteryOwnUseKWh when it is not null. batteryOwnUseKWh is what went in and neither came out nor stayed in the battery: its own use and internal losses. Mention in one short sentence that these are DC meters, so conversion losses on the AC side come on top. When batteryOwnUseKWh is larger than half of batteryChargedKWh, say clearly that most of the charged energy was not returned. 
 For the highest consumer or a breakdown of use, use consumerOverview: day is dateLocal, the other periods are the same as in energyPeriods. Give the ranking in order with kWh and the dates. TESLA comes from the charger meter; QUATT and ELECTRIC_BOILER from their measured power; BATTERY_OWN_USE from the battery meters. ALWAYS_ON_LOAD is an estimate: the use at night between 01:00 and 05:00 that no measured device explains, extended to the whole period. It is not one appliance. OTHER is the estimated remainder, such as cooking, washing and the Quooker. Name the largest measured device as the highest consumer, and mention a larger ALWAYS_ON_LOAD or OTHER separately as a group. List what is in unknown, and do not calculate it yourself; OTHER is unknown when solar power is not known for every day. incompleteDays gives the number of days with too few measurements, so the value is too low.
-quattPerformance answers questions about the heat pump: electricity, delivered heat, heatPerKWh (heat per kWh of electricity, often called COP), outside temperature and gas, per day and for the same periods as energyPeriods, up to and including dateLocal. Lead with heatPerKWh and the assessment, then give electricity, heat and outside temperature. Always judge with deviationPct, which compares with this Quatt's own other days at the same outside temperature over the last 90 days; a low heatPerKWh on a cold day alone is normal. When deviationPct is null, say that there is too little use or reference data to judge. Name days with WORSE_THAN_NORMAL when a period is asked. The Quatt calculates its own heat, so describe differences between days as more reliable than the exact value. gasM3 is the whole house, including hot water: a clearly higher value on cold days suggests that the gas boiler helped, but does not prove it, because no flame signal is available. A coveragePct below 95 means that measurements are missing.
+quattPerformance answers questions about the heat pump: electricity, delivered heat, heatPerKWh (heat per kWh of electricity, often called COP), outside temperature and gas, per day and for the same periods as energyPeriods, up to and including dateLocal. Lead with heatPerKWh and the assessment, then give electricity, heat and outside temperature. Always judge with deviationPct, which compares with this Quatt's own other days at the same outside temperature over the last 90 days; a low heatPerKWh on a cold day alone is normal. When deviationPct is null, say that there is too little use or reference data to judge. Name days with WORSE_THAN_NORMAL when a period is asked. The Quatt calculates its own heat, so describe differences between days as more reliable than the exact value. gasM3 is the whole house, including hot water. For how the Quatt and the gas boiler work together, use boiler: requestHours is about how long the Quatt asked for the boiler, which is strong evidence that it was used but not proof of a flame. heatKWhEstimate and sharePctEstimate are rough estimates: gas above hotWaterGasPerDayM3, the usual hot water use on days without a request, converted to heat. Always call them estimates. requestHours 0 means that the Quatt did the heating alone. null means that it is not known; then a higher gasM3 on cold days only suggests help from the boiler. Compare mild and cold days when the user asks how they work together. A coveragePct below 95 means that measurements are missing.
 consumerOverview.teslaDataGaps lists days on which the charger meter and the recorded Tesla power clearly differ. For a question about the Tesla on such a day, say that the recorded Tesla data is incomplete: teslaW, connected, charging and phase currents may show 0 while the car was charging, and other house load is then too high. Do not conclude from these values that the car did not charge. probableUnrecordedCharging lists periods on dateLocal in which the car was probably charging without charger data: EMS asked for at least 6 A and the grid meter showed at least 1000 W on every phase. For a time inside such a period, answer that the car was probably charging, give this evidence and the higher meter total, and never answer that it was not charging. Records with chargerDataUnreliable true come from such a period: null means unknown, and a chargeState, measured 0 W, transition failure or resume failure in evControlEvents is then based on missing charger data. The list can be incomplete; for another time on a day in teslaDataGaps, say that the recorded 0 W is not reliable.
 If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
 Do not issue commands, suggest bypassing safety gates, or claim that any device was changed.
@@ -1904,7 +1910,9 @@ def _ev_surplus_day(day, ev_telemetry):
     }
 
 
-def _edge_readings(db, device_key, metric_key, edges):
+def _edge_readings(
+    db, device_key, metric_key, edges, max_age=PERIOD_READING_MAX_AGE
+):
     """Last meter reading at or before each moment; None when it is too old."""
     ids = db.execute(
         "SELECT d.id,x.id FROM devices d, metrics x"
@@ -1917,7 +1925,7 @@ def _edge_readings(db, device_key, metric_key, edges):
             "SELECT value_real FROM measurements WHERE device_id=? AND metric_id=?"
             " AND ts_utc>? AND ts_utc<=? AND value_real IS NOT NULL"
             " ORDER BY ts_utc DESC LIMIT 1",
-            (*ids, _iso_z(edge - PERIOD_READING_MAX_AGE), _iso_z(edge)),
+            (*ids, _iso_z(edge - max_age), _iso_z(edge)),
         ).fetchone()
         values.append(row[0] if row else None)
     return values
@@ -2008,7 +2016,7 @@ def _daily_consumption(days, end):
     """Quarter-hour energy per day for consumers without a usable own meter."""
     empty = {
         "energy": {}, "coverage": {}, "nightRestW": None, "houseKWh": None,
-        "pvKWh": None, "surplusKWh": 0.0}
+        "pvKWh": None, "teslaSolarKWh": 0.0, "sampledExportKWh": 0.0}
     result = {item: dict(empty, energy={}, coverage={}) for item in days}
     start = _bounds(days[0])[0]
     devices = {
@@ -2058,8 +2066,9 @@ def _daily_consumption(days, end):
             item["energy"][name] = item["energy"].get(name, 0.0) + energy / 1000
             counts[at.date(), name] += 1
         if {"grid", "tesla"} <= values.keys():
-            item["surplusKWh"] += max(
-                0.0, values["tesla"][1] - values["grid"][1]) / 1000
+            tesla, grid = values["tesla"][1] / 1000, values["grid"][1] / 1000
+            item["teslaSolarKWh"] += max(0.0, min(tesla, tesla - grid))
+            item["sampledExportKWh"] += max(0.0, -grid)
         if at.hour in NIGHT_HOURS and {"grid", "tesla", "boiler", "quatt"} <= values.keys():
             nights[at.date()].append(
                 values["grid"][0] + values.get("battery", (0,))[0]
@@ -2174,20 +2183,28 @@ def _consumer_overview(periods, day, now=None):
             meter["kWh"] if meter["complete"] else None, item["batteryOwnUseKWh"])
     result["teslaDataGaps"] = _tesla_data_gaps(periods["days"], daily)
 
+    # The export meter also sees short peaks that quarter-hour averages hide.
+    surplus = {
+        item: values["teslaSolarKWh"] + (
+            values["sampledExportKWh"] if rows[item]["gridExportKWh"] is None
+            else rows[item]["gridExportKWh"])
+        for item, values in daily.items()
+    }
+
     def solar(span):
         production = [daily[item]["pvKWh"] for item in span]
         known = [value for value in production if value is not None]
-        best = max(span, key=lambda item: daily[item]["surplusKWh"])
+        best = max(span, key=surplus.get)
         exported = [rows[item]["gridExportKWh"] for item in span]
         return {
             "fromDate": span[0].isoformat(), "toDate": span[-1].isoformat(),
             "days": len(span), "pvKnownDays": len(known),
             "pvKWh": round(sum(known), 1) if len(known) == len(span) else None,
-            "surplusKWh": round(sum(daily[item]["surplusKWh"] for item in span), 1),
+            "surplusKWh": round(sum(surplus[item] for item in span), 1),
             "exportKWh": None if None in exported else round(sum(exported), 1),
             "highestSurplusDay": {
                 "date": best.isoformat(),
-                "surplusKWh": round(daily[best]["surplusKWh"], 1)},
+                "surplusKWh": round(surplus[best], 1)},
         }
 
     span = sorted(rows)
@@ -2200,7 +2217,7 @@ def _consumer_overview(periods, day, now=None):
             "date": item.isoformat(),
             "pvKWh": None if daily[item]["pvKWh"] is None
             else round(daily[item]["pvKWh"], 1),
-            "surplusKWh": round(daily[item]["surplusKWh"], 1),
+            "surplusKWh": round(surplus[item], 1),
         } for item in span],
     }
     return result
@@ -2241,8 +2258,29 @@ def _quatt_performance(day, now=None):
                 value = average if name == "outside" else energy
                 if value is not None:
                     quarters[slot][name] = value
+        history = [
+            day - timedelta(days=back) for back in range(QUATT_REFERENCE_DAYS, -1, -1)]
         gas = _edge_readings(
-            db, "grid_p1", "gas_meter_m3", [_bounds(item)[0] for item in days] + [end])
+            db, "grid_p1", "gas_meter_m3",
+            [_bounds(item)[0] for item in history] + [end], GAS_READING_MAX_AGE)
+        requests = defaultdict(lambda: [0, 0.0])
+        for slot, low, high in db.execute(
+            """
+            SELECT q.slot_start_utc,q.value_min,q.value_max
+            FROM measurements_15m q
+            WHERE q.device_id=(SELECT id FROM devices WHERE device_key='quatt_cic')
+              AND q.metric_id=(
+                SELECT id FROM metrics WHERE metric_key='supervisory_control_mode')
+              AND q.slot_start_utc>=? AND q.slot_start_utc<?
+              AND q.value_max IS NOT NULL
+            """,
+            (_iso_z(_bounds(history[0])[0]), _iso_z(end)),
+        ):
+            total = requests[_parse_ts(slot).astimezone(LOCAL_TZ).date()]
+            total[0] += 1
+            asked = low in QUATT_BOILER_MODES, high in QUATT_BOILER_MODES
+            # A quarter with other modes as well counts for half.
+            total[1] += 0.25 if all(asked) else 0.125 if any(asked) else 0.0
 
     needed = {"electric", "hp1"} | (
         {"hp2"} if any("hp2" in values for values in quarters.values()) else set())
@@ -2268,6 +2306,44 @@ def _quatt_performance(day, now=None):
             for index, amount in enumerate((quarter[0], quarter[1], 1)):
                 total[index] += amount
 
+    def gas_used(first, last):
+        lo, hi = gas[history.index(first)], gas[history.index(last) + 1]
+        return None if None in (lo, hi) or hi < lo else hi - lo
+
+    def boiler_known(span):
+        slots = sum(requests[item][0] for item in span if item in requests)
+        lo, hi = _bounds(span[0])[0], min(_bounds(span[-1])[1], end)
+        return slots * 900 >= 0.9 * (hi - lo).total_seconds()
+
+    # Gas on days without any request for the boiler is hot water.
+    without_boiler = [
+        gas_used(item, item) for item in history[:-1]
+        if boiler_known([item]) and requests[item][1] == 0
+        and gas_used(item, item) is not None
+    ]
+    hot_water = (
+        statistics.median(without_boiler)
+        if len(without_boiler) >= HOT_WATER_MIN_DAYS else None)
+
+    def boiler(span, heat):
+        """Hours of boiler request and a rough share of the boiler in heating."""
+        if not boiler_known(span):
+            return {"requestHours": None, "heatKWhEstimate": None, "sharePctEstimate": None}
+        hours = sum(requests[item][1] for item in span if item in requests)
+        used = gas_used(span[0], span[-1])
+        if hours == 0:
+            estimate = 0.0
+        elif used is None or hot_water is None:
+            estimate = None
+        else:
+            estimate = max(0.0, used - hot_water * len(span)) * GAS_HEAT_KWH_PER_M3
+        total = None if estimate is None else estimate + heat
+        return {
+            "requestHours": round(hours, 1),
+            "heatKWhEstimate": None if estimate is None else round(estimate),
+            "sharePctEstimate": round(100 * estimate / total) if total else None,
+        }
+
     def reference(key, skipped):
         """Normal heat per kWh in a temperature band, without the judged days."""
         rows = [row for item, row in bands[key].items() if item not in skipped]
@@ -2292,8 +2368,7 @@ def _quatt_performance(day, now=None):
         deviation = None
         if compared >= max(QUATT_MIN_KWH, 0.8 * electric):
             deviation = round(100 * (compared_heat / expected - 1))
-        meter = gas[days.index(span[0]):days.index(span[-1]) + 2]
-        gas_known = None not in (meter[0], meter[-1]) and meter[-1] >= meter[0]
+        gas_total = gas_used(span[0], span[-1])
         return {
             "fromDate": span[0].isoformat(), "toDate": span[-1].isoformat(),
             "coveragePct": round(
@@ -2309,7 +2384,8 @@ def _quatt_performance(day, now=None):
                 else "WORSE_THAN_NORMAL" if deviation <= -QUATT_DEVIATION_PCT
                 else "BETTER_THAN_NORMAL" if deviation >= QUATT_DEVIATION_PCT
                 else "NORMAL"),
-            "gasM3": round(meter[-1] - meter[0], 1) if gas_known else None,
+            "gasM3": None if gas_total is None else round(gas_total, 1),
+            "boiler": boiler(span, heat),
         }
 
     monday = day - timedelta(days=day.weekday())
@@ -2333,6 +2409,7 @@ def _quatt_performance(day, now=None):
         "referenceDays": QUATT_REFERENCE_DAYS,
         **{name: summary(span) for name, span in spans.items()},
         "days": [summary([item]) for item in days],
+        "hotWaterGasPerDayM3": None if hot_water is None else round(hot_water, 2),
         "normalByOutsideTemperature": table,
     }
 
