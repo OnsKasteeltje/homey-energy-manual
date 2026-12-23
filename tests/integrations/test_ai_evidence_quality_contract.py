@@ -386,6 +386,64 @@ def check_energy_periods():
     assert days["2026-12-19"] is None and days["2026-12-20"] is None
 
 
+def check_canonical_pv():
+    """Frozen Homey GoodWe power must not appear as solar power or house load."""
+    import sqlite3
+    from test_ai_v0_3_context_contract import create_history
+
+    ai = load_module()
+    path = ROOT / "services/pi/history/build_house_energy_history.py"
+    spec = importlib.util.spec_from_file_location("house_energy_builder", path)
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    start_new = ai._bounds(ai.CANONICAL_PV_FROM)[0]
+    assert start_new.astimezone(ai.timezone.utc) == builder.SEMS_CUTOVER_UTC
+
+    with tempfile.TemporaryDirectory() as temp:
+        history = Path(temp) / "history.sqlite"
+        create_history(history)
+        ai.HISTORY_DB = str(history)
+        assert ai._timeline(date(2026, 10, 3))[0]["pvW"] > 0  # legacy day unchanged
+        builder.build(history)  # creates the real derived table
+
+        day = date(2026, 12, 7)
+        start = ai._bounds(day)[0]
+        with sqlite3.connect(history) as con:
+            for minute in (0, 720, 725):
+                stamp = ai._iso_z(start + timedelta(minutes=minute))
+                for device, value in ((1, 1000), (2, 0), (3, 400), (4, 243), (5, 500)):
+                    con.execute(
+                        "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
+                        " VALUES(?,?,1,?)", (stamp, device, value))
+            # 00:00 known zero, 12:00-12:05 known 1200 W, 12:05 only one minute known.
+            for minute, length, pv in ((0, 5, 0.0), (718, 7, 0.14), (725, 1, 0.02)):
+                con.execute(
+                    "INSERT INTO house_energy_intervals(start_ts_utc,end_ts_utc,"
+                    "duration_seconds,pv_total_kwh,quality) VALUES(?,?,?,?,'observed')",
+                    (ai._iso_z(start + timedelta(minutes=minute)),
+                     ai._iso_z(start + timedelta(minutes=minute + length)),
+                     length * 60, pv))
+        night, noon, unknown = ai._timeline(day)
+    assert (night["pvW"], night["houseW"]) == (0, 1000)
+    assert (noon["pvW"], noon["houseW"], noon["otherHouseWDerived"]) == (1200, 2200, 1700)
+    assert unknown["pvW"] is unknown["houseW"] is unknown["otherHouseWDerived"] is None
+    assert unknown["gridW"] == 1000
+
+    raw = {
+        "metrics": {"pv_kwh": 9, "flex_pv_capture_kwh": 3, "grid_import_kwh": 5},
+        "sampledPowerMetrics": {"pv_kwh": 20, "tesla_kwh": 4},
+        "energyAccounting": {"available": True}, "benchmark": {"x": 1}, "verdict": "x",
+        "evEnergyAccounting": {"derivedSourceAllocation": {"pvCoveredKWh": 3}},
+    }
+    clean = ai._remove_raw_pv_metrics(raw, day)
+    assert clean["metrics"] == {
+        "pv_kwh": 9, "flex_pv_capture_kwh": None, "grid_import_kwh": 5}
+    assert clean["sampledPowerMetrics"] == {"pv_kwh": None, "tesla_kwh": 4}
+    assert clean["evEnergyAccounting"]["derivedSourceAllocation"]["available"] is False
+    assert "benchmark" not in clean and "verdict" not in clean
+    assert ai._remove_raw_pv_metrics(raw, date(2026, 10, 4)) is raw
+
+
 def check_question_day_selection():
     """A question about an earlier day must not be answered with today's evidence."""
     ai = load_module()
@@ -427,6 +485,7 @@ def check_question_day_selection():
 def main():
     check_dense_history()
     check_question_day_selection()
+    check_canonical_pv()
     check_energy_periods()
     check_ev_surplus_day()
     check_battery_evidence()
