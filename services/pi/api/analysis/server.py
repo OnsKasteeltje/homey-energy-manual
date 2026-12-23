@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import statistics
 import subprocess
 import threading
 import zlib
@@ -89,6 +90,9 @@ CANONICAL_PV_FROM = date(2026, 10, 25)
 CANONICAL_PV_MIN_COVERAGE = 0.8
 PERIOD_DAYS = 31
 PERIOD_READING_MAX_AGE = timedelta(hours=1)
+CONSUMER_DAY_MIN_COVERAGE = 0.95
+NIGHT_HOURS = range(1, 5)  # no solar power and little activity
+NIGHT_MIN_QUARTERS = 12
 # Cumulative meters only; power samples are never integrated here.
 PERIOD_COUNTERS = {
     "batteryChargedKWh": ("battery_alphaess", "battery_charge_total_kwh"),
@@ -167,8 +171,10 @@ Clearly distinguish:
 When analysing a power event, inspect all directly observed device-state fields in the relevant timeline5m interval. If washerActive, dryerActive or another directly observed device state is true, mention that state as a Feit when it is relevant to the question. Relevance is mandatory: do not mention unrelated device-state observations merely because they are present in the evidence. For subsystem-specific questions such as whether the Tesla charged, omit washer/dryer state unless it materially explains or constrains the Tesla event being asked about. Never equate an active device state with measured power attribution unless separate device-power evidence supports that attribution.
 When evidence is insufficient, say exactly what is missing.
 timeline5m and evTelemetry5m points cover the five minutes that start at atLocal. timeline5m power is the average over those minutes, so a stop inside them gives a value between the old and the new power; never report it as the power at that clock time. evTelemetry5m shows the last sample in those minutes. A difference with an exact evControlEvents timestamp inside the same five minutes is not a contradiction and must not be reported as one. Use evControlEvents for exact times.
-All evidence except energyPeriods covers one local day, dateLocal.
-energyPeriods answers questions about a week, a month or several days with differences of cumulative meters, up to and including dateLocal. "Afgelopen week" is last7Days, "deze week" is thisCalendarWeek, "vorige week" is previousCalendarWeek and "afgelopen maand" is last30Days; state the from and to dates that you used. For another period, add the matching rows in days. Never answer that only one day is available when energyPeriods holds the requested values, and lead with the requested number. A null value means that the meter reading is missing. When complete is false for a value, say from which date it was measured. For every question about how much energy the battery used, supplied or stored, the answer must contain both batteryDischargedKWh (supplied) and batteryChargedKWh (taken in), and batteryOwnUseKWh when it is not null. batteryOwnUseKWh is what went in and neither came out nor stayed in the battery: its own use and internal losses. Mention in one short sentence that these are DC meters, so conversion losses on the AC side come on top. When batteryOwnUseKWh is larger than half of batteryChargedKWh, say clearly that most of the charged energy was not returned. energyPeriods has no meters for the Quatt, the boiler or other appliances: do not name a highest consumer over a period from it.
+All evidence except energyPeriods and consumerOverview covers one local day, dateLocal.
+energyPeriods answers questions about a week, a month or several days with differences of cumulative meters, up to and including dateLocal. "Afgelopen week" is last7Days, "deze week" is thisCalendarWeek, "vorige week" is previousCalendarWeek and "afgelopen maand" is last30Days; state the from and to dates that you used. For another period, add the matching rows in days. Never answer that only one day is available when energyPeriods holds the requested values, and lead with the requested number. A null value means that the meter reading is missing. When complete is false for a value, say from which date it was measured. For every question about how much energy the battery used, supplied or stored, the answer must contain both batteryDischargedKWh (supplied) and batteryChargedKWh (taken in), and batteryOwnUseKWh when it is not null. batteryOwnUseKWh is what went in and neither came out nor stayed in the battery: its own use and internal losses. Mention in one short sentence that these are DC meters, so conversion losses on the AC side come on top. When batteryOwnUseKWh is larger than half of batteryChargedKWh, say clearly that most of the charged energy was not returned. 
+For the highest consumer or a breakdown of use, use consumerOverview: day is dateLocal, the other periods are the same as in energyPeriods. Give the ranking in order with kWh and the dates. TESLA comes from the charger meter; QUATT and ELECTRIC_BOILER from their measured power; BATTERY_OWN_USE from the battery meters. ALWAYS_ON_LOAD is an estimate: the use at night between 01:00 and 05:00 that no measured device explains, extended to the whole period. It is not one appliance. OTHER is the estimated remainder, such as cooking, washing and the Quooker. Name the largest measured device as the highest consumer, and mention a larger ALWAYS_ON_LOAD or OTHER separately as a group. List what is in unknown, and do not calculate it yourself; OTHER is unknown when solar power is not known for every day. incompleteDays gives the number of days with too few measurements, so the value is too low.
+consumerOverview.teslaDataGaps lists days on which the charger meter and the recorded Tesla power clearly differ. For a question about the Tesla on such a day, say that the recorded Tesla data is incomplete: teslaW, connected, charging and phase currents may show 0 while the car was charging, and other house load is then too high. Do not conclude from these values that the car did not charge.
 If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
 Do not issue commands, suggest bypassing safety gates, or claim that any device was changed.
 Prefer exact local timestamps and quantitative values.
@@ -1960,6 +1966,169 @@ def _energy_periods(day, now=None):
     }
 
 
+def _daily_consumption(days, end):
+    """Quarter-hour energy per day for consumers without a usable own meter."""
+    empty = {"energy": {}, "coverage": {}, "nightRestW": None, "houseKWh": None}
+    result = {item: dict(empty, energy={}, coverage={}) for item in days}
+    start = _bounds(days[0])[0]
+    devices = {
+        "grid": ("grid_p1", "electrical_power_w"),
+        "tesla": ("tesla", "electrical_power_w"),
+        "boiler": ("boiler", "electrical_power_w"),
+        "quatt": ("quatt_cic", "electrical_power_w"),
+        "battery": ("battery_alphaess", "battery_ac_power_w"),
+    }
+    with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
+        db.execute("PRAGMA query_only=ON")
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        quarters = defaultdict(dict)
+        for name, keys in devices.items():
+            if "measurements_15m" not in tables:
+                break
+            for slot, watts, energy in db.execute(
+                """
+                SELECT q.slot_start_utc,q.value_avg,q.energy_wh
+                FROM measurements_15m q
+                WHERE q.device_id=(SELECT id FROM devices WHERE device_key=?)
+                  AND q.metric_id=(SELECT id FROM metrics WHERE metric_key=?)
+                  AND q.slot_start_utc>=? AND q.slot_start_utc<?
+                  AND q.value_avg IS NOT NULL AND q.energy_wh IS NOT NULL
+                """,
+                (*keys, _iso_z(start), _iso_z(end)),
+            ):
+                quarters[_parse_ts(slot).astimezone(LOCAL_TZ)][name] = (watts, energy)
+        house_rows = db.execute(
+            """
+            SELECT start_ts_utc,end_ts_utc,house_kwh FROM house_energy_intervals
+            WHERE start_ts_utc>=? AND start_ts_utc<? AND house_kwh IS NOT NULL
+              AND quality!='discontinuity'
+            """,
+            (_iso_z(start), _iso_z(end)),
+        ).fetchall() if "house_energy_intervals" in tables else []
+
+    counts, nights = defaultdict(int), defaultdict(list)
+    for at, values in quarters.items():
+        item = result.get(at.date())
+        if item is None:
+            continue
+        for name, (_watts, energy) in values.items():
+            item["energy"][name] = item["energy"].get(name, 0.0) + energy / 1000
+            counts[at.date(), name] += 1
+        if at.hour in NIGHT_HOURS and {"grid", "tesla", "boiler", "quatt"} <= values.keys():
+            nights[at.date()].append(
+                values["grid"][0] + values.get("battery", (0,))[0]
+                - values["tesla"][0] - values["boiler"][0] - values["quatt"][0])
+
+    house = defaultdict(lambda: [0.0, 0.0])
+    for start_text, end_text, energy in house_rows:
+        lo, hi = _parse_ts(start_text), _parse_ts(end_text)
+        total = house[lo.astimezone(LOCAL_TZ).date()]
+        total[0] += energy
+        total[1] += (hi - lo).total_seconds()
+
+    for item, values in result.items():
+        lo, hi = _bounds(item)
+        elapsed = max(1.0, (min(hi, end) - lo).total_seconds())
+        for name in devices:
+            values["coverage"][name] = counts[item, name] * 900 / elapsed
+        if len(nights[item]) >= NIGHT_MIN_QUARTERS:
+            values["nightRestW"] = max(0.0, sum(nights[item]) / len(nights[item]))
+        if house[item][1] >= CONSUMER_DAY_MIN_COVERAGE * elapsed:
+            # The house balance counts charging as use and misses discharging.
+            values["houseKWh"] = house[item][0] + values["energy"].get("battery", 0.0)
+    return result
+
+
+def _tesla_data_gaps(day_rows, daily):
+    """Days on which the charger meter and the recorded power clearly differ."""
+    pairs = []
+    for row in day_rows:
+        values = daily[date.fromisoformat(row["date"])]
+        power = values["energy"].get("tesla")
+        pairs.append(
+            None if row["teslaChargedKWh"] is None or power is None
+            else (row["teslaChargedKWh"], power))
+
+    def differs(items):
+        meter, power = (sum(item[i] for item in items) for i in (0, 1))
+        return abs(meter - power) > max(1.0, 0.1 * max(meter, power))
+
+    gaps = []
+    for index, pair in enumerate(pairs):
+        if pair is None or not differs([pair]):
+            continue
+        # The meter can lag past midnight: then two adjacent days match together.
+        near = [pairs[i] for i in (index - 1, index + 1) if 0 <= i < len(pairs)]
+        if any(other is not None and not differs([pair, other]) for other in near):
+            continue
+        gaps.append({
+            "date": day_rows[index]["date"],
+            "meterKWh": round(pair[0], 1), "recordedPowerKWh": round(pair[1], 1)})
+    return gaps
+
+
+def _consumer_overview(periods, day, now=None):
+    """Rank what is known about consumers for the day and for each period."""
+    if not periods.get("available"):
+        return {"available": False, "reason": periods.get("reason", "NO_METER_READINGS")}
+    end = min(_bounds(day)[1], now or datetime.now(timezone.utc))
+    rows = {date.fromisoformat(item["date"]): item for item in periods["days"]}
+    daily = _daily_consumption(sorted(rows), end)
+
+    def overview(first, last, tesla, own_use):
+        span = [item for item in sorted(rows) if first <= item <= last]
+        hours = (min(_bounds(last)[1], end) - _bounds(first)[0]).total_seconds() / 3600
+        nights = [daily[item]["nightRestW"] for item in span
+                  if daily[item]["nightRestW"] is not None]
+        base_w = statistics.median(nights) if nights else None
+        found = {"TESLA": tesla, "BATTERY_OWN_USE": own_use}
+        missing = {}
+        for name, key in (("QUATT", "quatt"), ("ELECTRIC_BOILER", "boiler")):
+            days_known = [item for item in span
+                          if daily[item]["coverage"][key] >= CONSUMER_DAY_MIN_COVERAGE]
+            found[name] = (
+                sum(daily[item]["energy"].get(key, 0.0) for item in span)
+                if days_known else None)
+            if len(days_known) < len(span):
+                missing[name] = len(span) - len(days_known)
+        found["ALWAYS_ON_LOAD"] = None if base_w is None else base_w * hours / 1000
+        house = [daily[item]["houseKWh"] for item in span]
+        total = None if None in house else sum(house)
+        # The corrected house total has no battery part, so own use stays out.
+        parts = [value for name, value in found.items() if name != "BATTERY_OWN_USE"]
+        if total is not None and None not in parts and not missing:
+            found["OTHER"] = max(0.0, total - sum(parts))
+        estimates = {"ALWAYS_ON_LOAD", "OTHER"}
+        return {
+            "fromDate": first.isoformat(), "toDate": last.isoformat(),
+            "ranking": [
+                {"consumer": name, "kWh": round(value, 1),
+                 "basis": "ESTIMATE" if name in estimates else "MEASURED"}
+                for name, value in sorted(
+                    ((n, v) for n, v in found.items() if v is not None),
+                    key=lambda item: -item[1])
+            ],
+            "unknown": sorted(
+                {n for n, v in found.items() if v is None}
+                | (set() if "OTHER" in found else {"OTHER"})),
+            "incompleteDays": missing,
+            "alwaysOnW": None if base_w is None else round(base_w),
+            "houseWithoutBatteryKWh": None if total is None else round(total, 1),
+        }
+
+    result = {"available": True, "day": overview(
+        day, day, rows[day]["teslaChargedKWh"], rows[day]["batteryOwnUseKWh"])}
+    for name in ("last7Days", "thisCalendarWeek", "previousCalendarWeek", "last30Days"):
+        item = periods[name]
+        meter = item["values"]["teslaChargedKWh"]
+        result[name] = overview(
+            date.fromisoformat(item["fromDate"]), date.fromisoformat(item["toDate"]),
+            meter["kWh"] if meter["complete"] else None, item["batteryOwnUseKWh"])
+    result["teslaDataGaps"] = _tesla_data_gaps(periods["days"], daily)
+    return result
+
+
 def _battery(day):
     """Read observed AlphaESS data; never part of the house balance."""
     start, end = _bounds(day)
@@ -2777,6 +2946,7 @@ def build_evidence(day, question="", conversation_context=None):
     current_deadline_command = _current_deadline_command(day)
     timeline_all = _timeline(day)
     battery_all, battery_summary = _battery(day)
+    energy_periods = _energy_periods(day)
     ev_surplus_day = None
     if not topics or {"EV", "PV_FLEX"} & set(topics):
         ev_surplus_day = _ev_surplus_day(day, ev_telemetry_all)
@@ -3070,6 +3240,7 @@ def build_evidence(day, question="", conversation_context=None):
             "evControlEvents": "Homey observability LAN push -> ems-history.sqlite",
             "quookerEvents": "Homey Quooker observability LAN push -> ems-history.sqlite",
             "battery": "read-only AlphaESS Modbus observation -> ems-history.sqlite; not part of the house balance",
+            "consumerOverview": "meters, measurements_15m energy and house_energy_intervals; always-on load and remainder are estimates",
             "energyPeriods": "differences of cumulative AlphaESS DC, Easee and P1 meters",
             "evSurplusDay": "derived from P1 and Tesla power plus the recorded connection state",
             "deadlineOutcomes": "derived from semantic_events deadline command and status changes",
@@ -3094,7 +3265,8 @@ def build_evidence(day, question="", conversation_context=None):
         "batteryTelemetry5m": battery,
         "batterySummary": battery_summary,
         "evSurplusDay": ev_surplus_day,
-        "energyPeriods": _energy_periods(day),
+        "energyPeriods": energy_periods,
+        "consumerOverview": _consumer_overview(energy_periods, day),
         "semanticEventCoverage": semantic_event_coverage,
         "deadlineOutcomes": deadline_outcomes,
         "currentDeadlineCommand": current_deadline_command,

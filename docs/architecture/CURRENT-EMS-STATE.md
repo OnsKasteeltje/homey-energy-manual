@@ -1580,7 +1580,11 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
-GoodWe night quarters (23 December 2026; source change, Pi deployment pending): SEMS+
+AI consumer overview (23 December 2026; source change, Pi deployment pending): the AI
+service ranks the known consumers per day, week and month and reports days on which
+recorded Tesla power is incomplete. Read-only analysis change only.
+
+GoodWe night quarters (23 December 2026; live on the Pi since that day): SEMS+
 sends no data while the inverters sleep, so solar power was unknown for every night
 and no day since 25 October 2026 could reach the 95% coverage for daily solar
 accounting. The history builder now counts a missing SEMS+ quarter as zero only when

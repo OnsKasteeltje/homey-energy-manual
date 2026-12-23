@@ -407,6 +407,71 @@ def check_energy_periods():
     assert days["2026-12-19"] is None and days["2026-12-20"] is None
 
 
+def check_consumer_overview():
+    """Ranking must use the charger meter and never invent an unknown remainder."""
+    import sqlite3
+    from datetime import datetime
+    from test_ai_v0_3_context_contract import create_history
+
+    ai = load_module()
+    day = date(2026, 12, 22)
+    now = datetime(2026, 12, 23, 13, 0, tzinfo=ai.timezone.utc)
+    with tempfile.TemporaryDirectory() as temp:
+        history = Path(temp) / "history.sqlite"
+        create_history(history)
+        ai.HISTORY_DB = str(history)
+        with sqlite3.connect(history) as con:
+            con.executescript("""
+                INSERT INTO devices(id,device_key) VALUES(50,'battery_alphaess');
+                INSERT INTO metrics(id,metric_key) VALUES
+                    (50,'energy_delivered_kwh'),(51,'battery_ac_power_w');
+                CREATE TABLE house_energy_intervals(
+                    start_ts_utc TEXT, end_ts_utc TEXT, house_kwh REAL, quality TEXT);
+            """)
+            # Charger meter: 5.8 and 12.3 kWh shifted past midnight, 14.6 on the 22nd.
+            meter = {date(2026, 12, 15): 5.8, date(2026, 12, 16): 12.3, day: 14.6}
+            reading = 100.0
+            for back in range(31, -2, -1):
+                item = day - timedelta(days=back)
+                start = ai._bounds(item)[0]
+                con.execute(
+                    "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
+                    " VALUES(?,5,50,?)", (ai._iso_z(start - timedelta(minutes=2)), reading))
+                reading += meter.get(item, 0)
+                recorded = {date(2026, 12, 15): 11.2, date(2026, 12, 16): 7.1, day: 6.6}
+                tesla = recorded.get(item, 0) * 1000 / 24
+                for quarter in range(96):
+                    at = start + timedelta(minutes=15 * quarter)
+                    night = at.astimezone(ai.LOCAL_TZ).hour < 5
+                    tesla_now = 0 if night else tesla * 24 / 19
+                    grid = 300 + 500 + 50 + tesla_now
+                    for device, metric, watts in (
+                        (1, 1, grid), (5, 1, tesla_now), (6, 1, 0), (7, 1, 500),
+                        (50, 51, -50)):
+                        con.execute(
+                            "INSERT INTO measurements_15m(slot_start_utc,device_id,"
+                            "metric_id,value_avg,energy_wh) VALUES(?,?,?,?,?)",
+                            (ai._iso_z(at), device, metric, watts, watts / 4))
+                    if item == day:
+                        con.execute(
+                            "INSERT INTO house_energy_intervals VALUES(?,?,?,'estimated')",
+                            (ai._iso_z(at), ai._iso_z(at + timedelta(minutes=15)), 51.2 / 96))
+        result = ai._consumer_overview(ai._energy_periods(day, now), day, now)
+
+    today = result["day"]
+    assert [(r["consumer"], r["kWh"], r["basis"]) for r in today["ranking"]] == [
+        ("OTHER", 16.2, "ESTIMATE"),  # 51.2 - 1.2 battery - 14.6 - 12 - 7.2
+        ("TESLA", 14.6, "MEASURED"), ("QUATT", 12.0, "MEASURED"),
+        ("ALWAYS_ON_LOAD", 7.2, "ESTIMATE"), ("ELECTRIC_BOILER", 0.0, "MEASURED")]
+    assert today["alwaysOnW"] == 300 and today["unknown"] == ["BATTERY_OWN_USE"]
+    week = result["last7Days"]
+    assert week["houseWithoutBatteryKWh"] is None
+    assert "OTHER" in week["unknown"] and week["incompleteDays"] == {}
+    # The shifted days match together; only the 22nd misses recorded power.
+    assert result["teslaDataGaps"] == [
+        {"date": "2026-12-22", "meterKWh": 14.6, "recordedPowerKWh": 6.6}]
+
+
 def check_canonical_pv():
     """Frozen Homey GoodWe power must not appear as solar power or house load."""
     import sqlite3
@@ -492,6 +557,7 @@ def check_question_day_selection():
 def main():
     check_dense_history()
     check_question_day_selection()
+    check_consumer_overview()
     check_canonical_pv()
     check_energy_periods()
     check_ev_surplus_day()
