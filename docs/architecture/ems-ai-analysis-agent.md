@@ -410,6 +410,17 @@ are therefore unchanged, and the model must say that they are distorted while th
 battery charges or discharges. No battery control, planner input or accounting is
 added.
 
+### Solar power source
+
+From 25 October 2026 the agent takes solar power from `house_energy_intervals`, the
+canonical history with SolarEdge counters and complete SEMS+ quarters. The GoodWe
+power that Homey reports is frozen and is no longer used. Unknown solar power is
+null, and so are the values calculated from it. SEMS+ quarters arrive later, so the
+latest minutes are often unknown.
+
+`ems-performance` still integrates the raw Homey power for its flex allocation. The
+agent removes those values, the benchmark and the verdict from its evidence.
+
 ### Day-wide surplus for the EV
 
 `evSurplusDay` summarises the whole selected day for EV and PV/flex questions and for

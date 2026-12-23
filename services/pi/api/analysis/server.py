@@ -82,6 +82,20 @@ BATTERY_IDLE_W = 50
 # Must match phasePolicy.start1p_W in the Status API.
 EV_SURPLUS_START_W = 1350
 EV_SURPLUS_MAX_ITEMS = 12
+# From this local day the Homey GoodWe values are frozen; see SEMS_CUTOVER_UTC in
+# build_house_energy_history.py. Its derived PV energy is the only valid source.
+CANONICAL_PV_FROM = date(2026, 10, 25)
+CANONICAL_PV_MIN_COVERAGE = 0.8
+RAW_PV_ALLOCATION_METRICS = (
+    "ev_pv_allocated_kwh", "ev_grid_allocated_kwh", "flex_pv_capture_kwh",
+    "flex_grid_energy_kwh", "pre_flex_surplus_kwh",
+    "flex_pv_capture_rate_of_preflex_surplus",
+    "pv_p1_impossible_export_kwh", "pv_p1_impossible_export_intervals",
+)
+RAW_PV_TOTAL_METRICS = (
+    "pv_kwh", "house_consumption_kwh", "direct_pv_self_use_kwh",
+    "pv_self_consumption_rate",
+)
 PERIOD_DAYS = 31
 PERIOD_READING_MAX_AGE = timedelta(hours=1)
 # Cumulative meters only; power samples are never integrated here.
@@ -169,6 +183,7 @@ Do not issue commands, suggest bypassing safety gates, or claim that any device 
 Prefer exact local timestamps and quantitative values.
 An observed export window is not automatically an EMS fault; constraints may explain it.
 Use plannerDecisionWindow as historical intent evidence and never judge an earlier planner decision using a forecast generated later.
+From 25 October 2026 the GoodWe power that Homey reports is frozen, so pvW, houseW, otherHouseWDerived and pvActualAvgW come from the canonical energy history: SolarEdge counters plus complete SEMS+ quarters. They follow quarter averages, not momentary power. null means that PV is not known yet or was not measured, never 0 W: SEMS+ quarters arrive later, so the most recent minutes are often null. Then say that the solar power is not known for that time, use gridW and exportW for surplus, and do not calculate house consumption. Null performance values were removed because they depended on the frozen values; do not reconstruct them.
 Use forecastVsActual15m to distinguish forecast error from planner/control execution error when the evidence supports that distinction.
 For EV control questions, evControlEvents[].intentReason, realtimePhaseReason and realtimeCurrentReason are recorded Homey control reasons, not model inference. If a zero target/IDLE event has one of these reasons, use it before saying the underlying cause is unknown. Rolling available-power fields in the same event may support that reason but must not be invented when absent.
 For EV session/charging interpretation, physical connection and measured charging evidence outrank actuator/controller state. If evControlEvents[].chargeState is plugged_out, treat FAILED, PAUSE_CONFIRM_TIMEOUT, STABLE, transitionStage, transitionFailure and similar actuator/control events only as controller diagnostics; they are not evidence that a vehicle was connected, charging, paused, or in a charging session. A plugged_out event with targetW=0 or actuatorTargetA=0 must not be described as a missed or interrupted charging session unless separate authoritative evidence proves a connected vehicle and actual charging. Prefer explicit chargeState plus measured Easee power/energy over actuator status when the two can be confused.
@@ -1600,11 +1615,88 @@ def _select_points_near_anchors(
     return selected
 
 
+def _canonical_pv_w(day, minutes):
+    """Average PV power per UTC step from the canonical energy history.
+
+    Returns None for days on which the archived Homey power is still the source.
+    A step without enough known PV energy is absent, never zero.
+    """
+    if day < CANONICAL_PV_FROM:
+        return None
+    start, end = _bounds(day)
+    if not os.path.exists(HISTORY_DB):
+        return {}
+    with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
+        db.execute("PRAGMA query_only=ON")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master"
+            " WHERE type='table' AND name='house_energy_intervals'"
+        ).fetchone():
+            return {}
+        rows = db.execute(
+            """
+            SELECT start_ts_utc,end_ts_utc,pv_total_kwh
+            FROM house_energy_intervals
+            WHERE end_ts_utc>? AND start_ts_utc<?
+              AND pv_total_kwh IS NOT NULL AND quality!='discontinuity'
+            """,
+            (_iso_z(start), _iso_z(end)),
+        ).fetchall()
+
+    step = timedelta(minutes=minutes)
+    known = defaultdict(lambda: [0.0, 0.0])
+    for start_text, end_text, energy in rows:
+        lo, hi = _parse_ts(start_text), _parse_ts(end_text)
+        if lo is None or hi is None or hi <= lo:
+            continue
+        watts = float(energy) * 3600000 / (hi - lo).total_seconds()
+        cursor, last = max(lo, start), min(hi, end)
+        while cursor < last:
+            bucket = start + (cursor - start) // step * step
+            until = min(last, bucket + step)
+            seconds = (until - cursor).total_seconds()
+            known[bucket][0] += watts * seconds
+            known[bucket][1] += seconds
+            cursor = until
+    return {
+        bucket.astimezone(timezone.utc): joules / seconds
+        for bucket, (joules, seconds) in known.items()
+        if seconds >= CANONICAL_PV_MIN_COVERAGE * step.total_seconds()
+    }
+
+
+def _remove_raw_pv_metrics(performance, day):
+    """Blank performance values that ems-performance derives from raw Homey PV power."""
+    if day < CANONICAL_PV_FROM:
+        return performance
+    result = dict(performance)
+    accounted = bool((result.get("energyAccounting") or {}).get("available"))
+    for section in ("metrics", "sampledPowerMetrics"):
+        if isinstance(result.get(section), dict):
+            blank = RAW_PV_ALLOCATION_METRICS
+            if section == "sampledPowerMetrics" or not accounted:
+                blank += RAW_PV_TOTAL_METRICS
+            result[section] = {
+                key: None if key in blank else value
+                for key, value in result[section].items()
+            }
+    if isinstance(result.get("evEnergyAccounting"), dict):
+        result["evEnergyAccounting"] = {
+            **result["evEnergyAccounting"],
+            "derivedSourceAllocation": {
+                "available": False, "reason": "HOMEY_GOODWE_POWER_FROZEN"},
+        }
+    for key in ("powerSampleQuality", "benchmark", "verdict"):
+        result.pop(key, None)
+    return result
+
+
 def _timeline(day):
     start, end = _bounds(day)
-    mandatory_power = (
-        "grid_p1", "pv_solaredge", "pv_goodwe4200", "pv_goodwe2000", "tesla",
-    )
+    canonical_pv = _canonical_pv_w(day, 5)
+    mandatory_power = ("grid_p1", "tesla")
+    if canonical_pv is None:
+        mandatory_power += ("pv_solaredge", "pv_goodwe4200", "pv_goodwe2000")
     optional_power = ("boiler", "quatt_cic")
     state_devices = ("washer", "dryer")
     wanted = mandatory_power + optional_power + state_devices
@@ -1650,12 +1742,15 @@ def _timeline(day):
             return None if not values else max(values) >= 0.5
 
         grid = avg_power("grid_p1")
-        pv = max(
-            0.0,
-            sum(avg_power(key) or 0.0 for key in (
-                "pv_solaredge", "pv_goodwe4200", "pv_goodwe2000",
-            )),
-        )
+        if canonical_pv is None:
+            pv = max(
+                0.0,
+                sum(avg_power(key) or 0.0 for key in (
+                    "pv_solaredge", "pv_goodwe4200", "pv_goodwe2000",
+                )),
+            )
+        else:
+            pv = canonical_pv.get(stamp.astimezone(timezone.utc))
         tesla = max(0.0, avg_power("tesla") or 0.0)
         boiler_raw = avg_power("boiler")
         quatt_raw = avg_power("quatt_cic")
@@ -1664,9 +1759,9 @@ def _timeline(day):
         washer = active_state("washer")
         dryer = active_state("dryer")
         export = max(0.0, -grid)
-        house = max(0.0, pv + grid)
+        house = None if pv is None else max(0.0, pv + grid)
         tracked = tesla + (boiler or 0.0) + (quatt or 0.0)
-        other_house = max(0.0, house - tracked)
+        other_house = None if house is None else max(0.0, house - tracked)
 
         if (
             export < 150
@@ -1681,14 +1776,14 @@ def _timeline(day):
         out.append({
             "atLocal": stamp.isoformat(),
             "gridW": round(grid),
-            "pvW": round(pv),
-            "houseW": round(house),
+            "pvW": None if pv is None else round(pv),
+            "houseW": None if house is None else round(house),
             "teslaW": round(tesla),
             "boilerW": None if boiler is None else round(boiler),
             "quattW": None if quatt is None else round(quatt),
             "washerActive": washer,
             "dryerActive": dryer,
-            "otherHouseWDerived": round(other_house),
+            "otherHouseWDerived": None if other_house is None else round(other_house),
             "exportW": round(export),
         })
     return out
@@ -2543,16 +2638,21 @@ def _forecast_vs_actual_15m(day, anchors):
 
     comparable = []
     details_by_key = {}
+    canonical_pv = _canonical_pv_w(day, 15)
     required_pv = {"pv_solaredge", "pv_goodwe4200", "pv_goodwe2000"}
     for slot_text in sorted(set(slots) | set(forecasts)):
         actual = slots.get(slot_text) or {}
         forecast = forecasts.get(slot_text)
         pv_seen = actual.get("pvSeen") or set()
-        pv_actual_kwh = (
-            round(actual.get("pvEnergyWh", 0.0) / 1000.0, 6)
-            if required_pv.issubset(pv_seen)
-            else None
-        )
+        if canonical_pv is None:
+            pv_actual_kwh = (
+                round(actual.get("pvEnergyWh", 0.0) / 1000.0, 6)
+                if required_pv.issubset(pv_seen)
+                else None
+            )
+        else:
+            watts = canonical_pv.get(_parse_ts(slot_text).astimezone(timezone.utc))
+            pv_actual_kwh = None if watts is None else round(watts / 4000.0, 6)
         forecast_kwh = (
             None if forecast is None
             else round(forecast["forecastW"] * 0.25 / 1000.0, 6)
@@ -2653,7 +2753,7 @@ def _forecast_vs_actual_15m(day, anchors):
 
 def build_evidence(day, question="", conversation_context=None):
     conversation_context = conversation_context or []
-    performance = _load_performance(day)
+    performance = _remove_raw_pv_metrics(_load_performance(day), day)
     ev_control_all = _ev_control_events(day)
 
     explicit_anchors = _explicit_question_anchors(question, day)
@@ -2985,6 +3085,7 @@ def build_evidence(day, question="", conversation_context=None):
             "flexContext": "Pi-local Heating/WW shadow archive -> planner-history.sqlite",
             "forecastComparison": "pv_forecast_v2_archive fixed 12h lead + canonical measurements_15m",
             "performance": "EMS_PI_DAY_PERFORMANCE_V0.1",
+            "pvPower": "house_energy_intervals.pv_total_kwh from 2026-10-25; Homey inverter power before",
             "constrainedReplay": "EMS_PI_CONSTRAINED_REPLAY_V0.1.1 via ems-constrained-replay",
             "currentHealth": "EMS_PI_HEALTH_V0.1 via ems-health",
         },
