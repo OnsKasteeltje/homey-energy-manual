@@ -221,6 +221,65 @@ def check_deadline_execution_evidence():
     assert outcome(command(0, on, {"requestId": "b", "active": True})) == []
 
 
+def check_battery_evidence():
+    """Battery data must be signed correctly, stay topical and never alter house load."""
+    from test_ai_v0_3_context_contract import create_history
+    from test_ai_semantic_event_evidence_contract import create_history as create_semantic_history
+
+    ai = load_module()
+    path = ROOT / "services/pi/integrations/alphaess/collect_readonly.py"
+    spec = importlib.util.spec_from_file_location("alphaess_collector", path)
+    collector = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(collector)
+    day = date(2026, 10, 4)
+    start, _end = ai._bounds(day)
+
+    with tempfile.TemporaryDirectory() as temp:
+        history = Path(temp) / "history.sqlite"
+        create_history(history)
+        create_semantic_history(history)
+        ai.HISTORY_DB = str(history)
+        ai.PLANNER_DB = str(Path(temp) / "absent-planner.sqlite")
+        ai._load_performance = lambda _day: {"surplusWindowsForReplay": []}
+        ai._load_health = lambda: {}
+        ai._load_constrained_replay = lambda _day: {"available": False}
+
+        assert ai._battery(day) == (
+            [], {"available": False, "reason": "NO_BATTERY_SAMPLES_THIS_DAY"})
+        house_before = [p["houseW"] for p in ai._timeline(day)]
+
+        # Written by the real collector archive: charging, idle, discharging.
+        for minute, power, soc, charged in (
+            (720, -1500, 40, 50.0), (725, 10, 41, 50.1), (1200, 900, 39.5, 50.1),
+        ):
+            collector.archive_snapshot(history, {
+                "sampledAtUtc": (start + timedelta(minutes=minute)).isoformat(),
+                "quality": "OBSERVED_PI_POLL_TIME",
+                "measurements": {
+                    "socPct": soc, "inverterAcPowerW": power, "chargeTotalKWh": charged,
+                    "dischargeTotalKWh": 40.0, "bmsWarningMask": 0, "bmsFaultMask": 0,
+                },
+            })
+
+        points, summary = ai._battery(day)
+        assert [p["state"] for p in points] == ["CHARGING", "IDLE", "DISCHARGING"]
+        assert summary["socPct"] == {"first": 40, "last": 39.5, "min": 39.5, "max": 41}
+        assert summary["chargedKWhDcCounter"] == 0.1
+        assert summary["latest"]["bmsFaultMask"] == 0
+        assert summary["latest"]["sohPct"] is None
+        assert [p["houseW"] for p in ai._timeline(day)] == house_before
+
+        status = ai.build_evidence(day, "Hoe is de status van de VitaPower?")
+        assert status["evidenceSelection"]["topics"] == ["BATTERY"]
+        assert len(status["batteryTelemetry5m"]) == 3 and status["evControlEvents"] == []
+        # A time window limits the points, but the day summary stays complete.
+        noon = ai.build_evidence(day, "Waarom laadt de Tesla niet om 12:00?")
+        assert len(noon["batteryTelemetry5m"]) == 2
+        assert noon["batterySummary"]["sampleCount"] == 3
+        water = ai.build_evidence(day, "Hoe warm is het warm water?")
+        assert water["batteryTelemetry5m"] == [] and water["batterySummary"] is None
+
+
 def check_question_day_selection():
     """A question about an earlier day must not be answered with today's evidence."""
     ai = load_module()
@@ -262,6 +321,7 @@ def check_question_day_selection():
 def main():
     check_dense_history()
     check_question_day_selection()
+    check_battery_evidence()
     check_deadline_execution_evidence()
     ai = load_module()
 

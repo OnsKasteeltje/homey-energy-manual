@@ -1576,7 +1576,13 @@ constraint. This is analysis-only normalization; the canonical EV deadline
 state machine, planner constraint logic, Homey executor and physical control
 paths are unchanged.
 
-AI deadline stop cause (23 December 2026; source change, Pi deployment pending):
+AI battery evidence (23 December 2026; source change, Pi deployment pending): the
+AI service reads the archived AlphaESS observations as `batteryTelemetry5m` and
+`batterySummary`. This is explanation only. `eligibleForControl=false` and
+`eligibleForHouseBalance=false` stay in force: house consumption, performance,
+replay, planner and control are unchanged.
+
+AI deadline stop cause (23 December 2026; live on the Pi since that day):
 `deadlineOutcomes` now records whether the end of a deadline itself set the
 charging target to zero, so a later `REALTIME_P1_HOLD` is not reported as the
 cause. The model is also told that five-minute points are intervals. Read-only
