@@ -401,7 +401,7 @@ phase fields are the stronger explanation evidence.
 
 The agent reads the archived `battery_alphaess` observations. `batteryTelemetry5m`
 contains state of charge, signed AC power (positive when discharging) and a state;
-`batterySummary` contains the day range, DC counter deltas, health, temperatures and
+`batterySummary` contains the day range, health, temperatures and
 BMS warning and fault codes. Both are included for battery, EV and PV/flex questions
 and for questions without a specific subject.
 
@@ -435,12 +435,12 @@ controller, not as causes or user settings.
 
 ### Battery own use and mini-cycles
 
-Each period in `energyPeriods` contains `batteryOwnUseKWh`: charged minus discharged
+Each period and day in `energyPeriods` contains `batteryOwnUseKWh`: charged minus discharged
 minus the change in stored energy, from DC meters and state of charge. It is null
 when a reading at the start or end is missing. `batterySummary.lowSocCycling` reports
 repeated switching between charging and discharging at 15% or less. On 3 December 2026
 the battery did this all day between 9.6% and 11.6%. The settings of the battery are
-not in the evidence.
+not in the evidence, so the agent does not name a cause.
 
 ### Energy over several days
 
