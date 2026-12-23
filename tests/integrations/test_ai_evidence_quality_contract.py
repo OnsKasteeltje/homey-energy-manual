@@ -202,6 +202,8 @@ def check_deadline_execution_evidence():
         command(3, {"requestId": "b", "active": True}, {"requestId": "b", "active": False}),
         status(4, "b", "INACTIVE", 0),
     ) == [("a", "REPLACED", 4), ("b", "CANCELLED", None)]
+    # A request that ended on an earlier day is not reported as replaced today.
+    assert outcome(command(0, on, {"requestId": "b", "active": True})) == []
 
 
 def main():

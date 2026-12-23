@@ -578,8 +578,10 @@ def _deadline_outcomes(semantic_events):
 
         if event.get("stateKey") == "ev.deadline.command":
             previous_id = before.get("requestId")
+            # A finished command stays active until the next one replaces it.
+            # Without a record from this day, its real end is unknown.
             if (
-                previous_id
+                previous_id in requests
                 and before.get("active") is True
                 and (
                     after.get("active") is not True

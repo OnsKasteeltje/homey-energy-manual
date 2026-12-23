@@ -427,7 +427,8 @@ replace it:
   `GOAL_REACHED`, `EXPIRED_WITH_SHORTFALL`, `CANCELLED` or `REPLACED`, with the
   remaining kWh at the end. A final telemetry sample within five minutes after
   expiry still counts. Later charging is reported separately and never turns a
-  missed deadline into a success.
+  missed deadline into a success. A request without any record on the selected
+  day is not listed, because a finished command stays active until it is replaced.
 
 Planner snapshots copy the same legacy flag. An inactive flag there now gives
 `deadlineSemantics.effective=null` (unknown), not `false`. Archives, planner,
