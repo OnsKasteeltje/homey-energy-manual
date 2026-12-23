@@ -122,6 +122,47 @@ class HistoryKissTest(unittest.TestCase):
                         self.assertEqual(pv_quality, "estimated")
 
 
+    def test_missing_goodwe_quarter_is_zero_only_without_sun(self):
+        # Sunrise 22 December 2026 is 07:49 UTC, sunset 15:26 UTC.
+        cases = {
+            "2026-12-22T02:00:00+00:00": 0.0,    # night
+            "2026-12-22T07:30:00+00:00": 0.0,    # last quarter before sunrise
+            "2026-12-22T07:45:00+00:00": None,   # contains sunrise
+            "2026-12-22T11:00:00+00:00": None,   # daylight gap
+            "2026-12-22T11:15:00+00:00": 0.4,    # measured
+            "2026-12-22T15:15:00+00:00": None,   # contains sunset
+            "2026-12-22T15:30:00+00:00": 0.0,    # after sunset
+            "2026-06-21T03:15:00+00:00": None,   # summer: already light
+        }
+        measured = {datetime.fromisoformat("2026-12-22T11:15:00+00:00"): 0.4}
+        for text, expected in cases.items():
+            start = datetime.fromisoformat(text)
+            if start < builder.SEMS_CUTOVER_UTC:
+                self.assertFalse(builder._sun_is_down(start), text)
+                continue
+            self.assertEqual(builder._sems_interval_energy(
+                start, start + timedelta(minutes=15), measured), expected, text)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "counter.sqlite"
+            db = fixtures(path)
+            for i, minute in enumerate((0, 5, 10)):
+                for device, metric, value in (
+                    (1, 1, 100 + 0.1 * i), (1, 2, 50), (2, 3, 1000)):
+                    db.execute("INSERT INTO measurements VALUES (?,?,?,?,?,?)", (
+                        f"2026-12-22T02:{minute:02d}:00Z", device, metric, value,
+                        300, "observed"))
+            db.commit()
+            db.close()
+            builder.build(path)
+            with sqlite3.connect(path) as db:
+                rows = db.execute("SELECT pv_goodwe_sems_kwh,pv_total_kwh,house_kwh,"
+                                  "pv_quality FROM house_energy_intervals").fetchall()
+            self.assertEqual(len(rows), 2)
+            for sems, total, house, quality in rows:
+                self.assertEqual((sems, total, quality), (0, 0, "estimated"))
+                self.assertAlmostEqual(house, 0.1)
+
     def test_mixed_timestamp_precision_keeps_correct_order(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "counter.sqlite"

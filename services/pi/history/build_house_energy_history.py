@@ -5,6 +5,7 @@ import argparse
 import math
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -17,6 +18,10 @@ GAP_MULTIPLIER = 1.5
 SEMS_CUTOVER_UTC = datetime(2026, 10, 24, 22, tzinfo=timezone.utc)
 # SHADOW needs 720 s; canonical balance requires a full 900 s.
 SEMS_REQUIRED_SECONDS = 900
+# Rounded site position; one decimal moves sunrise by less than a minute.
+SITE_LAT, SITE_LON = 52.7, 5.1
+# Official sunrise and sunset: centre of the sun, including refraction.
+SUN_DOWN_ELEVATION_DEG = -0.833
 # Last archived counter change before the old Homey SolarEdge API stopped.
 SOLAREDGE_LEGACY_LAST_UTC = datetime(2026, 11, 3, 10, 18, 0, 52000, tzinfo=timezone.utc)
 SOLAREDGE_OFFICIAL_EPOCH = 2
@@ -241,6 +246,34 @@ def _sems_quarters(con):
     return quarters
 
 
+def _sun_elevation_deg(at):
+    """Solar elevation at the site (NOAA low-accuracy formula, about 0.1 degree)."""
+    days = (at - datetime(2000, 1, 1, 12, tzinfo=timezone.utc)).total_seconds() / 86400
+    mean = math.radians((357.529 + 0.98560028 * days) % 360)
+    lon = math.radians(
+        280.459 + 0.98564736 * days + 1.915 * math.sin(mean) + 0.020 * math.sin(2 * mean)
+    )
+    tilt = math.radians(23.439 - 0.00000036 * days)
+    right_ascension = math.degrees(math.atan2(math.cos(tilt) * math.sin(lon), math.cos(lon)))
+    declination = math.asin(math.sin(tilt) * math.sin(lon))
+    sidereal = 280.46061837 + 360.98564736629 * days
+    hour_angle = math.radians(sidereal + SITE_LON - right_ascension)
+    lat = math.radians(SITE_LAT)
+    return math.degrees(math.asin(
+        math.sin(lat) * math.sin(declination)
+        + math.cos(lat) * math.cos(declination) * math.cos(hour_angle)
+    ))
+
+
+@lru_cache(maxsize=None)
+def _sun_is_down(quarter):
+    """True when the sun stays below the horizon for this whole UTC quarter."""
+    return all(
+        _sun_elevation_deg(at) < SUN_DOWN_ELEVATION_DEG
+        for at in (quarter, quarter + timedelta(minutes=15))
+    )
+
+
 def _sems_interval_energy(start, end, quarters):
     """Split trusted 15m energy across shorter P1 intervals (estimated)."""
     if start < SEMS_CUTOVER_UTC or end <= start:
@@ -252,7 +285,11 @@ def _sems_interval_energy(start, end, quarters):
                                  second=0, microsecond=0)
         energy = quarters.get(quarter)
         if energy is None:
-            return None
+            # SEMS+ sends nothing while the inverters sleep. Only then is a
+            # missing quarter known to be zero; missing daylight stays unknown.
+            if not _sun_is_down(quarter):
+                return None
+            energy = 0.0
         limit = min(end, quarter + timedelta(minutes=15))
         total += energy * (limit - cursor).total_seconds() / 900.0
         cursor = limit

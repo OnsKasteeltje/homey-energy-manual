@@ -1580,13 +1580,21 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
-AI battery day values (23 December 2026; source change, Pi deployment pending):
+GoodWe night quarters (23 December 2026; source change, Pi deployment pending): SEMS+
+sends no data while the inverters sleep, so solar power was unknown for every night
+and no day since 25 October 2026 could reach the 95% coverage for daily solar
+accounting. The history builder now counts a missing SEMS+ quarter as zero only when
+the sun is below the horizon for the whole quarter. Missing daylight stays unknown.
+The table is fully rebuilt on every run, so earlier days are corrected as well.
+On 22 December coverage was 32%, with daylight known from 09:15 to 17:00.
+
+AI battery day values (23 December 2026; live on the Pi since that day):
 charged and discharged energy per day now has one source, `energyPeriods.days`,
 including own use. The agent no longer suggests a cause for mini-cycles: the backup
 reserve was off when the user checked it. Read-only analysis change.
 
-Day performance solar source (23 December 2026; source change, Pi deployment
-pending): from 25 October 2026 `ems-performance` takes solar power from
+Day performance solar source (23 December 2026; live on the Pi since that
+day): from 25 October 2026 `ems-performance` takes solar power from
 `house_energy_intervals` instead of the frozen Homey values. Solar, house and flex
 allocation values, the benchmark and the verdict are empty when solar power is known
 for less than 95% of the measured time. That includes most days between 3 November
