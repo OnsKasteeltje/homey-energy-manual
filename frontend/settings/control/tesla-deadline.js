@@ -1,8 +1,8 @@
-import {estimateCharge,formatDuration,deadlineFeedback} from "./tesla-deadline-estimate.mjs";
+import {availableMinutesInAmsterdam,estimateCharge,formatDuration,deadlineFeedback} from "./tesla-deadline-estimate.mjs";
 
 const $=id=>document.getElementById(id);
 let saving=false;
-let manualRequest=null;
+let savedCommand=null;
 let savedValues=null;
 let retryFingerprint=null;
 let retryRequestId=null;
@@ -69,14 +69,28 @@ function accepted(cmd){
   $("target-soc").value=cmd.targetSoc??"";
   $("deadline").value=cmd.deadline??"";
   $("max-a").value=cmd.chargeNow?"":cmd.maxA??"";
-  manualRequest=cmd.chargeNow===true?cmd.requestId:null;
-  if(manualRequest){
-    $("tesla-command-state").textContent="NU LADEN";
-    $("tesla-summary").textContent="3 × 14 A aangevraagd tot loskoppelen";
-    return;
+  savedCommand=cmd;
+  renderCommand();
+}
+
+// The badge follows the accepted command, even when the form contains a draft.
+function renderCommand(){
+  const cmd=savedCommand;
+  if(!cmd)return;
+  const badge=$("tesla-command-state"),summary=$("tesla-summary");
+  function show(state,label,text){
+    badge.dataset.state=state;
+    if(badge.textContent!==label)badge.textContent=label;
+    summary.textContent=text;
   }
-  $("tesla-command-state").textContent=cmd.active===true?"ACTIEF":"INACTIEF";
-  $("tesla-summary").textContent=cmd.active===true?`${cmd.currentSoc}% → ${cmd.targetSoc}% · uiterlijk ${String(cmd.deadline).replace("T"," ")} · max ${cmd.maxA} A`:"Geen actieve deadline-opdracht";
+  if(cmd.chargeNow===true)return show("manual","NU LADEN","3 × 14 A aangevraagd tot loskoppelen");
+  if(cmd.active!==true)return show("inactive","INACTIEF","Geen actieve laadopdracht");
+  const minutes=availableMinutesInAmsterdam(cmd.deadline,Date.now());
+  if(minutes===null)return show("unknown","ONBEKEND","Controleer het tijdstip van de deadline.");
+  const [date,time]=cmd.deadline.split("T");
+  const when=date.split("-").reverse().join("-")+" om "+time;
+  if(minutes<=0)return show("expired","VERSTREKEN","De deadline van "+when+" is verstreken.");
+  show("active","ACTIEF",`${cmd.currentSoc}% → ${cmd.targetSoc}% · uiterlijk ${when} · max ${cmd.maxA} A`);
 }
 function clientRequestId(){
   // Idempotency only, not authentication.
@@ -149,18 +163,28 @@ window.addEventListener("ems:tesla-command-rendered",event=>{
 
 renderEstimate();
 
-// Refresh only the status while manual charging is selected. Preserve draft inputs.
-window.setInterval(async()=>{
-  if(!manualRequest||saving||document.hidden)return;
-  const id=manualRequest;
+async function refreshStatus(){
+  if(saving||document.hidden||!savedCommand)return;
+  renderCommand();
+  renderEstimate();
+  const previous=savedCommand;
   try{
     const response=await fetch("/web/commands/current",{cache:"no-store"});
     if(!response.ok)return;
     const cmd=(await response.json()).tesla;
-    if(!cmd||saving||manualRequest!==id||cmd.requestId===id)return;
-    manualRequest=cmd.chargeNow?cmd.requestId:null;
-    $("tesla-command-state").textContent=cmd.chargeNow?"NU LADEN":cmd.active?"ACTIEF":"INACTIEF";
-    $("tesla-summary").textContent=cmd.active||cmd.chargeNow?"Opdracht gewijzigd. Herlaad voor details.":"Nu Laden beëindigd.";
-    message("");
+    if(!cmd?.requestId||saving||savedCommand!==previous||cmd.requestId===previous.requestId)return;
+    if(sameValues(values(),savedValues)){
+      accepted(cmd);
+      savedValues=values();
+      updateSaveButton();
+      renderEstimate();
+      message("");
+    }else{
+      savedCommand=cmd;
+      renderCommand();
+      message("Opdracht gewijzigd. Je invoer is nog niet opgeslagen.","pending");
+    }
   }catch{ /* Keep the last accepted command during a network interruption. */ }
-},15000);
+}
+window.setInterval(refreshStatus,15000);
+window.addEventListener("visibilitychange",refreshStatus);
