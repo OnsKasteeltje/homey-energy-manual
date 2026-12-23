@@ -486,6 +486,18 @@ modes 3 and 4) and a rough estimate of the boiler's share in heating. The estima
 gas above the median of days without a request, at 8.8 kWh heat per m3. Gas readings up
 to 12 hours old are accepted, because the meter gives no new reading without use.
 
+### Checking the answers
+
+The contract tests check the evidence, not the wording of the model. After a change to
+the agent, its instructions or its model, run on the Pi:
+
+`python3 tools/validation/ai_agent_answers.py`
+
+It asks 15 fixed questions and checks the day, known facts, and the absence of internal
+codes, Markdown and invented weather. It saves the answers in `~/ai-agent-answers` and
+marks changes since the previous run. Each question is one paid model call. A "goed" does
+not prove that every sentence is right, so read the answers when the model changes.
+
 ### Solar overview and outlook
 
 `consumerOverview.solar` gives solar production and surplus per day, for the last 7 and
