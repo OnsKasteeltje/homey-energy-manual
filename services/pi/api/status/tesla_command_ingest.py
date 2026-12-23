@@ -37,6 +37,17 @@ def validate_intent(data, now=None):
     if not isinstance(data, dict) or not isinstance(data.get("active"), bool):
         raise ValueError("ACTIVE_INVALID")
     active = data["active"]
+    charge_now = data.get("chargeNow", False)
+    if type(charge_now) is not bool:
+        raise ValueError("CHARGE_NOW_INVALID")
+    if charge_now:
+        # Fixed server-owned 3P/14 A intent. Never encode a synthetic deadline.
+        if (active or data.get("deadline") not in (None, "")
+                or data.get("currentSoc") is not None or data.get("targetSoc") is not None
+                or ("maxA" in data and _integer(data["maxA"], 14, 14, "CHARGE_NOW_MAX_A") != 14)):
+            raise ValueError("CHARGE_NOW_CONFLICT")
+        return dict(active=False, chargeNow=True, deadline="", currentSoc=None,
+                    targetSoc=None, maxA=14, goalKWh=0.0)
     if not active:
         return dict(active=False, deadline="", currentSoc=None, targetSoc=None,
                     maxA=11, goalKWh=0.0)
@@ -66,13 +77,16 @@ def validate_intent(data, now=None):
 def build_command(intent, client_request_id, now=None):
     now = now or datetime.now(timezone.utc)
     ts = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    return dict(schema=2, requestId=str(uuid.uuid4()), clientRequestId=client_request_id,
+    command = dict(schema=2, requestId=str(uuid.uuid4()), clientRequestId=client_request_id,
                 requestedAt=ts, source="website", active=intent["active"],
                 deadline=intent["deadline"], currentSoc=intent["currentSoc"],
                 targetSoc=intent["targetSoc"],
                 socEnteredAt=ts if intent["active"] else "",
                 calibrationKWhPerPercent=KWH_PER_SOC_PERCENT,
                 goalKWh=intent["goalKWh"], maxA=intent["maxA"])
+    if intent.get("chargeNow") is True:
+        command["chargeNow"] = True
+    return command
 
 
 def persist_atomic(command, path=COMMAND):
@@ -143,7 +157,7 @@ def handle_tesla_command(handler, send_json):
     previous = _previous()
     if previous.get("clientRequestId") == client_id:
         existing = {k: previous.get(k) for k in intent}
-        if existing != intent:
+        if existing != intent or (previous.get("chargeNow") is True) != (intent.get("chargeNow") is True):
             send_json(handler, 409, {"ok": False, "error": "IDEMPOTENCY_CONFLICT"})
             return
         send_json(handler, 200, {"ok": True, "command": previous, "duplicate": True,

@@ -184,6 +184,26 @@ class CommandsCurrentResourceTest(unittest.TestCase):
         self.assertNotIn("goalKWh", result["tesla"])
         self.assertNotIn("secret", result["settings"])
 
+    def test_manual_lifecycle_projection_matches_request_without_claiming_physical_charge(self):
+        server.TESLA_COMMAND_FILE = self.write_source({
+            "requestId":"manual-1","active":False,"chargeNow":True,"maxA":14})
+        server.EMS_SETTINGS_COMMAND_FILE = self.write_source({
+            "requestId":"settings","contractType":"FIXED","hotWaterSource":"CV"})
+        now=datetime.now(timezone.utc).isoformat()
+        state={"requestId":"manual-1","generatedAt":now,
+               "chargeNow":{"requestId":"manual-1","maxA":14,"active":True,"status":"ACTIVE",
+                            "connectionSampleAt":now,"secret":"no"}}
+        server.EV_DEADLINE_FILE=self.write_source(state)
+        result=server.commands_current_resource()["tesla"]
+        self.assertFalse(result["active"])
+        self.assertEqual(result["chargeNow"],{"requestId":"manual-1","maxA":14,"active":True,"status":"ACTIVE"})
+        state["chargeNow"].update(active=False,status="DISCONNECTED")
+        server.EV_DEADLINE_FILE=self.write_source(state)
+        self.assertEqual(server.commands_current_resource()["tesla"]["chargeNow"]["status"],"DISCONNECTED")
+        state["requestId"]="previous"
+        server.EV_DEADLINE_FILE=self.write_source(state)
+        self.assertEqual(server.commands_current_resource()["tesla"]["chargeNow"]["status"],"UNVERIFIED")
+
     def test_invalid_command_state_fails_closed(self):
         server.TESLA_COMMAND_FILE = self.write_source({
             "requestId": "tesla-1", "active": True, "currentSoc": 51, "targetSoc": 38,

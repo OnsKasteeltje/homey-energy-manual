@@ -13,6 +13,8 @@ import fcntl
 import os
 import tempfile
 import math
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -20,6 +22,7 @@ from zoneinfo import ZoneInfo
 COMMAND_FILE = Path("/home/jeroen/ems/data/tesla-deadline-command.json")
 ENERGY_STATE_FILE = Path("/home/jeroen/ems/data/energy-state-v2.json")
 STATE_FILE = Path("/home/jeroen/ems/data/ev-deadline-shadow-state.json")
+HISTORY_DB = Path("/home/jeroen/ems/data/ems-history.sqlite")
 TZ = ZoneInfo("Europe/Amsterdam")
 EV_W_PER_A = 690
 MIN_A = 6
@@ -74,7 +77,79 @@ def previous_for_request(previous, request_id):
     return previous if previous.get("requestId") == request_id else {}
 
 
-def build(command, energy_state, previous, now_utc=None):
+def charge_now_terminal_evidence(command, now, history_db=HISTORY_DB):
+    """Existing authenticated executor evidence may only terminate, never arm.
+    Preserve a disconnect seen between slower Core snapshots. No new writer.
+    """
+    request_at = parse_utc(command.get("requestedAt"))
+    if request_at is None:
+        return "CONNECTION_UNVERIFIED"
+    try:
+        with closing(sqlite3.connect(history_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA query_only=ON")
+            row = db.execute("""
+                SELECT ts_utc, raw_json FROM ev_control_events
+                WHERE ts_utc >= ? AND json_valid(raw_json)
+                  AND json_extract(raw_json, '$.intent.schema') = 'EM2_POWER_INTENT_V0.2'
+                  AND json_extract(raw_json, '$.intent.policyProjection.executor') = 'HOMEY'
+                  AND json_extract(raw_json, '$.intent.policyProjection.plannerOwner') = 'PI'
+                  AND json_extract(raw_json, '$.intent.policyProjection.chargeNowEndedRequestId') = ?
+                  AND json_extract(raw_json, '$.intent.policyProjection.chargeNowEndReason')
+                      IN ('DISCONNECTED', 'CONNECTION_UNVERIFIED')
+                ORDER BY ts_utc DESC LIMIT 1
+            """, (request_at.strftime("%Y-%m-%dT%H:%M:%S"), command.get("requestId"))).fetchone()
+        if row:
+            observed = parse_utc(row[0])
+            event = json.loads(row[1])["intent"]
+            generated = parse_utc(event.get("generatedAt"))
+            if observed and generated and request_at <= generated <= observed <= now:
+                return event["policyProjection"]["chargeNowEndReason"]
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        return "CONNECTION_UNVERIFIED"
+    return None
+
+
+def charge_now_state(command, energy_state, previous, now, terminal=None):
+    """Single-request lifecycle: terminal states cannot reactivate on reconnect.
+
+    Only explicit connection evidence is used; zero power or a charging pause
+    is not a disconnect. The Homey bridge additionally interlocks against live
+    charger observations between Pi snapshots.
+    """
+    prior = previous.get("chargeNow") or {}
+    sample = parse_utc((energy_state.get("meta") or {}).get("source_sample_at"))
+    request_at = parse_utc(command.get("requestedAt"))
+    tesla = energy_state.get("tesla") or {}
+    state = str(tesla.get("charge_state") or "").lower()
+    result = {"requestId": command.get("requestId"), "active": False, "status": "INVALID_COMMAND",
+              "maxA": 14, "connectionSampleAt": sample.isoformat() if sample else None}
+    if (command.get("schema") != 2 or not command.get("requestId")
+            or command.get("active") is not False or command.get("maxA") != 14
+            or command.get("deadline") != "" or command.get("goalKWh") != 0
+            or command.get("currentSoc") is not None or command.get("targetSoc") is not None
+            or request_at is None or request_at > now):
+        return result
+    # A previous terminal result is durable; the same PIN request cannot be reused.
+    if prior.get("requestId") == result["requestId"] and prior.get("status") in (
+            "DISCONNECTED", "CONNECTION_UNVERIFIED", "INVALID_COMMAND"):
+        return dict(prior)
+    if terminal in ("DISCONNECTED", "CONNECTION_UNVERIFIED"):
+        result["status"] = terminal
+    elif prior.get("requestId") != result["requestId"] and (now - request_at).total_seconds() > 120:
+        # A lost lifecycle state is not permission to re-arm an old request.
+        result["status"] = "CONNECTION_UNVERIFIED"
+    elif sample is None or not 0 <= (now - sample).total_seconds() <= MAX_INTEGRATION_GAP_S:
+        result["status"] = "CONNECTION_UNVERIFIED"
+    elif state in ("plugged_out", "unplugged", "disconnected") or tesla.get("connected") is False:
+        result["status"] = "DISCONNECTED"
+    elif state in ("plugged_in", "plugged_in_paused", "plugged_in_charging") and tesla.get("connected") is True:
+        result.update(active=True, status="ACTIVE")
+    else:
+        result["status"] = "CONNECTION_UNVERIFIED"
+    return result
+
+
+def build(command, energy_state, previous, now_utc=None, charge_now_terminal=None):
     now_utc = now_utc or datetime.now(timezone.utc)
     tesla = energy_state.get("tesla") or {}
     meta = energy_state.get("meta") or {}
@@ -124,6 +199,15 @@ def build(command, energy_state, previous, now_utc=None):
     if not request_id:
         out["status"] = "INVALID_COMMAND"
         out["diagnostics"].append("REQUEST_ID_MISSING")
+        return out
+    # Manual charging is separate from the deadline lifecycle: all legacy
+    # deadline consumers see INACTIVE (no fictitious deadline or energy target).
+    if command.get("chargeNow") is True:
+        out["chargeNow"] = charge_now_state(command, energy_state, same, now_utc, charge_now_terminal)
+        out["active"] = False
+        out["status"] = "INACTIVE"
+        out["remainingKWh"] = 0.0
+        out["latestStartAt"] = None
         return out
     # Cancellation has no deadline/SoC; do not misclassify it as invalid.
     if not out["active"]:
@@ -232,7 +316,9 @@ def main():
         command = load(COMMAND_FILE, {})
         energy_state = load(ENERGY_STATE_FILE, {})
         previous = load(STATE_FILE, {})
-        payload = build(command, energy_state, previous)
+        now = datetime.now(timezone.utc)
+        terminal = charge_now_terminal_evidence(command, now) if command.get("chargeNow") is True else None
+        payload = build(command, energy_state, previous, now, charge_now_terminal=terminal)
         fd, temp = tempfile.mkstemp(prefix=STATE_FILE.name + ".", suffix=".tmp",
                                     dir=STATE_FILE.parent)
         try:

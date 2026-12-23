@@ -58,6 +58,19 @@ class Validation(unittest.TestCase):
         self.assertEqual(d["goalKWh"], 0.0)
         self.assertEqual(d["deadline"], "")
 
+    def test_charge_now_is_fixed_and_not_a_deadline(self):
+        intent = ingress.validate_intent({"active": False, "chargeNow": True}, NOW)
+        cmd = ingress.build_command(intent, "new-request", NOW)
+        self.assertIs(cmd["chargeNow"], True)
+        self.assertFalse(cmd["active"])
+        self.assertEqual((cmd["maxA"], cmd["deadline"], cmd["goalKWh"]), (14, "", 0))
+        for bad in ({"active": True, "chargeNow": True},
+                    {"active": False, "chargeNow": True, "maxA": 16},
+                    {"active": False, "chargeNow": True, "targetSoc": 80},
+                    {"active": False, "chargeNow": "true"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ingress.validate_intent(bad, NOW)
+
     def test_expired_deadline_denied(self):
         with self.assertRaisesRegex(ValueError, "DEADLINE_NOT_IN_FUTURE"):
             ingress.validate_intent(dict(INTENT, deadline="2026-10-09T12:00"), NOW)
@@ -131,6 +144,20 @@ class Handler(unittest.TestCase):
     def test_reject_wrong_pin(self):
         result, writes, runs = self.collect(self.handler({**INTENT},pin="bad"))
         self.assertEqual((result[0][0], writes, runs), (401,0,0))
+
+    def test_charge_now_uses_same_pin_and_idempotency(self):
+        req = dict(active=False, chargeNow=True, clientRequestId="a900fe6c-6552-40ba-9be4-c74445ef795e")
+        result,writes,runs=self.collect(self.handler(req,pin="bad"))
+        self.assertEqual((result[0][0],writes,runs),(401,0,0))
+        result,writes,runs=self.collect(self.handler(req))
+        self.assertEqual((result[0][0],writes,runs),(200,1,1))
+        cmd=result[0][1]["command"]
+        self.assertEqual(cmd["maxA"],14)
+        result,writes,runs=self.collect(self.handler(req),cmd)
+        self.assertEqual((result[0][0],writes,runs),(200,0,0))
+        self.assertEqual(result[0][1]["command"]["requestId"],cmd["requestId"])
+        result,writes,runs=self.collect(self.handler({"active":False,"clientRequestId":req["clientRequestId"]}),cmd)
+        self.assertEqual((result[0][0],writes,runs),(409,0,0))
 
     def test_missing_idempotency_key(self):
         result, writes, runs = self.collect(self.handler(self.future()))

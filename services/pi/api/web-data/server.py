@@ -934,6 +934,32 @@ def commands_current_resource():
         deadline = ""
         max_a = None
 
+    manual = None
+    if tesla.get("chargeNow") is True:
+        if active or tesla.get("maxA") != 14:
+            raise ValueError("CHARGE_NOW_CONFLICT")
+        # Present accepted mode and Pi lifecycle separately. Never infer physical charging.
+        manual = {"requestId": request_id, "status": "UNVERIFIED", "active": False, "maxA": 14}
+        try:
+            derived = load_json(EV_DEADLINE_FILE)
+            state = derived.get("chargeNow") or {}
+            if (derived.get("requestId") == request_id and state.get("requestId") == request_id
+                    and state.get("maxA") == 14 and state.get("status") in
+                    ("ACTIVE", "DISCONNECTED", "CONNECTION_UNVERIFIED", "INVALID_COMMAND")):
+                status = state["status"]
+                if status != "ACTIVE":
+                    manual["status"] = status
+                else:
+                    generated = parse_timestamp(derived.get("generatedAt"))
+                    sample = parse_timestamp(state.get("connectionSampleAt"))
+                    now = datetime.now(timezone.utc)
+                    if (state.get("active") is True and generated and sample
+                            and 0 <= (now - generated).total_seconds() <= 120
+                            and 0 <= (now - sample).total_seconds() <= 420):
+                        manual.update(status="ACTIVE", active=True)
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+
     contract_type = settings.get("contractType")
     hot_water_source = settings.get("hotWaterSource")
     settings_request_id = settings.get("requestId")
@@ -953,6 +979,7 @@ def commands_current_resource():
             "deadline": deadline,
             "maxA": max_a,
             "requestId": request_id,
+            **({"chargeNow": manual} if manual is not None else {}),
         },
         "settings": {
             "contractType": contract_type,

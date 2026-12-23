@@ -1,6 +1,9 @@
 import importlib.util
 import unittest
-from datetime import datetime, timezone
+import sqlite3
+import tempfile
+import json
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 MODULE = Path(__file__).parents[3] / "services/pi/state/ev/deadline/build_deadline_state.py"
@@ -139,6 +142,59 @@ class TestEvDeadlineShadowState(unittest.TestCase):
         out = m.build(CMD, no_meter, first, NOW)
         self.assertAlmostEqual(out["deliveredKWh"], 0.06, places=6)
         self.assertEqual(out["baselineMeterKWh"], 100.0)
+
+
+class ChargeNowLifecycle(unittest.TestCase):
+    def command(self, request="manual-1", at=NOW):
+        return dict(schema=2, requestId=request, requestedAt=at.isoformat(), active=False,
+                    chargeNow=True, maxA=14, deadline="", goalKWh=0, currentSoc=None, targetSoc=None)
+
+    def state(self, at=NOW, connected=True, charge_state="plugged_in_paused"):
+        return dict(meta={"generated_at": at.isoformat(), "source_sample_at": at.isoformat()},
+                    tesla={"connected": connected, "charge_state": charge_state, "power_w": 0})
+
+    def test_disconnect_is_terminal_and_new_request_required(self):
+        cmd = self.command()
+        active = m.build(cmd, self.state(), {}, NOW)
+        self.assertFalse(active["active"])  # no deadline
+        self.assertTrue(active["chargeNow"]["active"])  # zero W/paused is not unplugged
+        t = NOW + timedelta(minutes=1)
+        ended = m.build(cmd, self.state(t,False,"plugged_out"), active, t)
+        self.assertEqual(ended["chargeNow"]["status"], "DISCONNECTED")
+        reconnected = m.build(cmd, self.state(t), ended, t)
+        self.assertFalse(reconnected["chargeNow"]["active"])
+        self.assertEqual(reconnected["chargeNow"]["status"], "DISCONNECTED")
+        fresh = m.build(self.command("new-pin-request",t), self.state(t), ended,t)
+        self.assertTrue(fresh["chargeNow"]["active"])
+
+    def test_stale_unknown_or_lost_state_never_rearms_old_request(self):
+        cmd = self.command()
+        for energy in (self.state(NOW-timedelta(minutes=8)),self.state(charge_state="unknown")):
+            initial = m.build(cmd, energy, {}, NOW)
+            self.assertEqual(initial["chargeNow"]["status"],"CONNECTION_UNVERIFIED")
+            self.assertFalse(m.build(cmd,self.state(),initial,NOW)["chargeNow"]["active"])
+        t=NOW+timedelta(minutes=3)
+        self.assertFalse(m.build(cmd,self.state(t),{},t)["chargeNow"]["active"])
+
+    def test_authenticated_archived_homey_disconnect_survives_missed_pi_snapshot(self):
+        cmd=self.command()
+        active=m.build(cmd,self.state(),{},NOW)
+        t=NOW+timedelta(seconds=30)
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"history.sqlite"
+            event={"intent":{"schema":"EM2_POWER_INTENT_V0.2","generatedAt":t.isoformat(),
+                   "policyProjection":{"executor":"HOMEY","plannerOwner":"PI",
+                   "chargeNowEndedRequestId":"manual-1","chargeNowEndReason":"DISCONNECTED"}}}
+            with sqlite3.connect(db) as con:
+                con.execute("CREATE TABLE ev_control_events(ts_utc TEXT, raw_json TEXT)")
+                con.execute("INSERT INTO ev_control_events VALUES (?,?)",(t.isoformat(),json.dumps(event)))
+            self.assertIsNone(m.charge_now_terminal_evidence(self.command("other"),t,db))
+            reason=m.charge_now_terminal_evidence(cmd,t,db)
+            self.assertEqual(reason,"DISCONNECTED")
+            # Latest Core snapshot is already connected again.
+            ended=m.build(cmd,self.state(t),active,t,charge_now_terminal=reason)
+            self.assertFalse(ended["chargeNow"]["active"])
+            self.assertEqual(ended["chargeNow"]["status"],"DISCONNECTED")
 
 
 if __name__ == "__main__":

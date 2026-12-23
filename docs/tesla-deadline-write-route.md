@@ -18,3 +18,7 @@ De Pi valideert de gebruikersintentie en schrijft de command atomair. `GET /web/
 De oude Cloudflare → GitHub → Pi-fetchroute is **uitgefaseerd**. `docs/data/tesla-deadline-command.json` is niet meer de productiecommandbron. De Cloudflare Worker kan nog worden gebruikt voor een afzonderlijke EMS-instellingenroute; die is buiten deze Tesla-cutover gebleven. Een tweede deadline-ingress of automatische GitHub-fetcher is verboden.
 
 Voor historische transportvertraging, details van de beveiliging, de productiecutover en realtime validatie, zie [Tesla deadline — end-to-end keten](architecture/tesla-deadline-end-to-end.md), vooral sectie 12.
+
+## Nu Laden (candidate, #340)
+
+The same PIN-protected route accepts a distinct fixed 3P/14 A manual command, with no deadline or SOC/energy target. It replaces the deadline; the command ends on confirmed disconnect, explicit stop or unverified connection/control continuity, and requires a new authenticated request to restart. See the candidate section in [CURRENT-EMS-STATE](architecture/CURRENT-EMS-STATE.md). Existing production route and writer remain unchanged until commissioning.

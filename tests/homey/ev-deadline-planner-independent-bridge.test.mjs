@@ -5,7 +5,9 @@ import {readFileSync} from 'node:fs';
 import {strict as assert} from 'node:assert';
 import {resolve} from 'node:path';
 
-const code=readFileSync(resolve('apps/homey/control/ev/pi-dynamic-planner-bridge-v1.5.9.adaptive-upscale.js'),'utf8');
+const candidate=process.argv.includes('--charge-now');
+const path=candidate?'apps/homey/control/ev/pi-dynamic-planner-bridge-v1.5.10.charge-now.js':'apps/homey/control/ev/pi-dynamic-planner-bridge-v1.5.9.adaptive-upscale.js';
+const code=readFileSync(resolve(path),'utf8');
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
 const run=new AsyncFunction('Homey','fetch',code);
 const IDS={
@@ -46,7 +48,7 @@ function command(changes={}){
   return {...base,...changes};
 }
 
-async function scenario(cmd,connected=true,previousIntent={}){
+async function scenario(cmd,connected=true,previousIntent={},stale=false){
   const data={
     [IDS.selector]:'PI',
     [IDS.state]:JSON.stringify({
@@ -60,7 +62,9 @@ async function scenario(cmd,connected=true,previousIntent={}){
       getVariable:async ({id})=>({id,value:data[id]}),
       updateVariable:async ({id,variable})=>{data[id]=variable.value;}
     },
-    devices:{getDevice:async()=>({settings:{phaseMode:3},capabilitiesObj:{}})}
+    devices:{getDevice:async()=>({available:true,settings:{phaseMode:3},
+      capabilitiesObj:{evcharger_charging_state:{value:connected?'plugged_in_paused':'plugged_out',
+      lastUpdated:iso(Date.now()-(stale?3600000:1000))}}})}
   };
   const fetch=async()=>({ok:true,json:async()=>cmd});
   await run(Homey,fetch);
@@ -137,3 +141,49 @@ console.log('PASS: inactive deadline cannot enable fallback');
    }
    console.log('PASS: '+mode+' deadline latch survives moving latestStartAt and resets safely');
  }
+
+if(candidate){
+  const manual=(changes={})=>command({
+    executionMode:'CHARGE_NOW_ONLY',
+    deadline:{...command().deadline,active:false,valid:false},
+    chargeNow:{schema:'EMS_PI_EV_CHARGE_NOW_V0.1',authority:'PI',valid:true,active:true,
+      status:'ACTIVE',requestId:'manual-1',maxA:14,...changes}
+  });
+  const first=await scenario(manual());
+  assert.equal(first.targets.ev.target_W,9660);
+  assert.equal(first.targets.ev.phase_requested_A,14);
+  assert.equal(first.targets.ev.phase_mode,'3P');
+  assert.equal(first.policyProjection.chargeNowApplied,true);
+  assert.equal(first.targets.ww.target_on,null);
+  assert.equal(first.targets.quooker.mode,'OFF');
+
+  const stopped=await scenario(manual(),false,first);
+  assert.equal(stopped.targets.ev.target_W,0);
+  assert.equal(stopped.policyProjection.chargeNowEndedRequestId,'manual-1');
+  assert.equal(stopped.policyProjection.chargeNowEndReason,'DISCONNECTED');
+  const again=await scenario(manual(),true,stopped);
+  assert.equal(again.targets.ev.target_W,0);
+  const retry=await scenario(manual({requestId:'new-manual'}),true,again);
+  assert.equal(retry.targets.ev.phase_requested_A,14);
+  const stale=await scenario(manual({requestId:'new-manual'}),true,retry,true);
+  assert.equal(stale.targets.ev.target_W,0);
+  assert.equal(stale.policyProjection.chargeNowEndReason,'CONNECTION_UNVERIFIED');
+  const invalid=await scenario(manual({maxA:16}));
+  assert.equal(invalid.targets.ev.target_W,0);
+
+  const conflict=manual();conflict.deadline.active=true;
+  assert.equal((await scenario(conflict)).targets.ev.target_W,0);
+  const ww=manual();ww.targets.ww={target_W:1600,target_on:true};
+  assert.equal((await scenario(ww)).targets.ev.target_W,0);
+  const healthy=manual({requestId:'healthy'});
+  healthy.executionMode='PLANNER';healthy.planner={valid:true};
+  healthy.targets.ww={target_on:true,target_W:1600};
+  const preserved=await scenario(healthy);
+  assert.equal(preserved.targets.ww.target_on,true);
+  assert.equal(preserved.targets.ev.target_W,9660);
+  const failure=await scenario({...healthy,validUntil:iso(Date.now()-1000)},true,preserved);
+  assert.equal(failure.targets.ev.target_W,0);
+  assert.equal(failure.policyProjection.chargeNowEndedRequestId,'healthy');
+  assert.equal((await scenario(healthy,true,failure)).targets.ev.target_W,0);
+  console.log('PASS: manual 14 A, unplug/reconnect latch, fresh PIN reset, stale evidence, isolation, WW preservation');
+}
