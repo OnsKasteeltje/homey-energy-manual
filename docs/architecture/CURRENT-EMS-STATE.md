@@ -1580,6 +1580,9 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
+AI answer check (23 December 2026): `tools/validation/ai_agent_answers.py` asks the
+running agent 15 fixed questions and checks the answers. It is started by hand only.
+
 AI Quatt with gas boiler (23 December 2026; source change, Pi deployment pending): the
 AI service reports how long the Quatt asked for the gas boiler and estimates its share.
 Surplus now includes the export meter, and gas use is known after a night without use.

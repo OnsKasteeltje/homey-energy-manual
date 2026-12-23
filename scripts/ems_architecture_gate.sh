@@ -636,6 +636,7 @@ grep -q 'quookerEvents' "$AI_ANALYSIS" || fail "AI analysis does not expose hist
 python3 "$AI_V04_CONTEXT_TEST" || fail "AI V0.4 flex context contract failed"
 grep -q 'deadlineSemantics' "$AI_ANALYSIS" || fail "AI analysis must expose explicit EV deadline relevance semantics"
 python3 "$AI_EVIDENCE_QUALITY_TEST" || fail "AI evidence quality contract failed"
+python3 tests/integrations/test_ai_answer_check_tool.py || fail "AI answer check tool failed"
 python3 "$AI_CONSTRAINED_REPLAY_TEST" || fail "AI constrained replay evidence contract failed"
 python3 "$AI_EV_ENERGY_ACCOUNTING_TEST" || fail "AI EV energy accounting semantics contract failed"
 python3 "$EMS_PERFORMANCE_TEST" || fail "EMS performance regression failed"
