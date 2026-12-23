@@ -1572,6 +1572,17 @@ constraint. This is analysis-only normalization; the canonical EV deadline
 state machine, planner constraint logic, Homey executor and physical control
 paths are unchanged.
 
+AI deadline evidence correction (23 December 2026; source change, Pi deployment
+pending): the AI layer no longer reads the legacy `ev_deadline_active`,
+`ev_deadline_max_a` and `ev_remaining_kwh` metrics, because the first stayed zero
+while deadlines were executed. EV control and telemetry evidence now carries
+`deadlineExecution`, based on the executed deadline-guard intent, and
+`deadlineOutcomes` reports per request whether the goal was reached, the deadline
+expired with a shortfall, or the request was cancelled or replaced. An inactive
+legacy flag in a planner snapshot is reported as unknown. Details:
+`docs/architecture/ems-ai-analysis-agent.md`. Read-only analysis change only;
+archives, planner, deadline state, Homey executor and control are unchanged.
+
 Semantic Event History V0.1 adds durable, sparse state-change evidence
 without adding control authority. A Pi-local observer at `:50` reads only
 already-derived local artifacts and stores transitions in

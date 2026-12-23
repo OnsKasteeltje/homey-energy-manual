@@ -53,6 +53,7 @@ MAX_REQUEST_ID_CHARS = 80
 MAX_CONTEXT_MESSAGES = 4
 MAX_CONTEXT_MESSAGE_CHARS = 1200
 JOB_RETENTION_HOURS = 24
+DEADLINE_FINAL_TELEMETRY_GRACE = timedelta(minutes=5)
 JOB_PENDING_STALE_SECONDS = 180
 EXPLICIT_TIME_WINDOW_MINUTES = 30
 DAY_SCOPE_LIMITS = {
@@ -149,7 +150,9 @@ When evidenceSelection.inputBudget.status is COMPACTED_TO_BUDGET or WITHIN_HARD_
 Heating progression remains SHADOW. Quooker actuator evidence is versioned: use quookerEvents[].actuator.mode as the authority. For SHADOW evidence, desiredOn/wouldWrite is not a physical command. For LIVE evidence, physicalWritePerformed=true is direct proof that the Homey actuator executed a device write, while actualOnBefore/actualOnAfter describe the observed state transition. physicalWritePerformed=false may be an idempotent no-op when desired and actual state already matched. Detector HEATING is independent electrical evidence and must not by itself be described as a physical control write.
 Never backfill missing pre-commissioning flex or Quooker history by inference.
 For an in-progress day, PARTIAL_TODAY means the calendar day is not finished; never call data incomplete from full-day coverage alone. Use quality.coveragePctElapsed, quality.elapsedCoverageStatus and quality.dayProgressPct.
-Treat EV deadline metadata as an active constraint only when deadlineSemantics.effective is true. Old deadlineAt/remainingKWh values may remain visible for audit but are not active constraints when semantics say INACTIVE, EXPIRED_OR_STALE or INVALID_OR_STALE.
+Use deadlineExecution on evControlEvents and evTelemetry5m to decide whether a deadline drove charging at that moment. DEADLINE_DRIVEN is recorded proof that the deadline guard set the target. GUARD_NOT_APPLIED means only that the guard did not set the target; it does not by itself prove PV-opportunity charging or that no deadline existed. MIXED means the state changed within that five-minute point; inspect evControlEvents. UNKNOWN is missing evidence, never proof of absence.
+For why a deadline ended or stopped charging, use deadlineOutcomes: GOAL_REACHED, EXPIRED_WITH_SHORTFALL (state remainingKWhAtEnd), CANCELLED or REPLACED. It covers the whole selected day; check deadlineAt and endedAtLocal to match the request that the user means. remainingKWhAtEnd is integrated from sampled power, so describe a very small shortfall as practically reached. goalReachedLaterAtLocal means the energy goal was met only after the deadline had passed. No listed outcome means no recorded end that day, not that the deadline succeeded.
+In plannerDecisionWindow and flexContextWindow, treat deadline metadata as an active constraint only when deadlineSemantics.effective is true. When effective is null, the planner snapshot does not show whether a deadline existed. Old deadlineAt/remainingKWh values may remain visible for audit but are not active constraints when semantics say INACTIVE, EXPIRED_OR_STALE or INVALID_OR_STALE.
 Use constrainedReplay only as deterministic read-only performance evidence. Its classification fields are authoritative outputs of the replay engine for the modeled EV-only scope; never relabel UNAVOIDABLE_EXPORT, CONSTRAINT_DRIVEN_EXPORT, REAL_MISSED_OPPORTUNITY or INSUFFICIENT_EVIDENCE based on your own speculation. "UNAVOIDABLE_EXPORT" is explicitly EV-relative in V0.1.1, not proof that WW/Heating/appliances/battery could not have used the energy. When selectedWindows are present, explain the replay reason and bounded additionalFeasibleCaptureKWh; do not claim more counterfactual capture than the replay reports.
 For actual daily grid import/export kWh and cost accounting, use performance.energyAccounting.importKWh/exportKWh from cumulative P1 counters when performance.energyAccounting.p1Coverage is at least 0.95; otherwise report that the authoritative daily figure is unavailable. Never substitute performance.sampledPowerMetrics or constrainedReplay.totals.observedGridExportKWh for the P1 counter totals. ConstrainedReplay classification and reason evidence is EV-only and deterministic, but its export kWh, byClassificationKWh and additionalFeasibleCaptureKWh are estimates integrated from sampled P1 power (typically five-minute snapshots), not exact metered energy. Label replay kWh as estimates, including bounded extra feasible EV capture; do not calculate exact money saved or assert meter-accurate kWh from replay. Keep recorded classifications and control reasons unchanged.
 For EV energy accounting, preserve performance.metricSemantics. performance.metrics.tesla_kwh is a DERIVED_POWER_INTEGRAL from sampled Tesla power and is not authoritative charged energy. performance.metrics.flex_pv_capture_kwh and flex_grid_energy_kwh are DERIVED_ALLOCATION values for combined Tesla+boiler flex and must never be presented as directly measured EV PV/grid energy. Only an explicit authoritative cumulative Easee energy-meter delta may be stated as actual charged kWh. If authoritativeEvChargedEnergy.available is false, say that exact charger-meter energy is unavailable in the performance evidence rather than promoting a derived value to Feit. Derived PV/grid coverage belongs under Afleiding, not Feit.
@@ -450,8 +453,7 @@ def _ev_telemetry(day):
     start, end = _bounds(day)
     wanted_metrics = (
         "ev_connected", "ev_charging", "ev_requested_a", "ev_offered_a",
-        "ev_l1_a", "ev_l2_a", "ev_l3_a", "ev_deadline_active",
-        "ev_deadline_max_a", "ev_remaining_kwh", "ev_charge_state", "ev_need",
+        "ev_l1_a", "ev_l2_a", "ev_l3_a", "ev_charge_state", "ev_need",
         "manager_decision", "manager_reason", "manager_priority",
     )
     with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
@@ -502,18 +504,128 @@ def _ev_telemetry(day):
             },
             "observedPhaseMode": _observed_phase_mode(values),
             "chargeState": values.get("ev_charge_state"),
-            "deadlineActive": (
-                None if values.get("ev_deadline_active") is None
-                else values.get("ev_deadline_active") == 1.0
-            ),
-            "deadlineMaxA": values.get("ev_deadline_max_a"),
-            "remainingKWh": values.get("ev_remaining_kwh"),
             "need": values.get("ev_need"),
             "managerDecision": values.get("manager_decision"),
             "managerReason": values.get("manager_reason"),
             "managerPriority": values.get("manager_priority"),
         })
     return out
+
+def _deadline_execution(projection, safety):
+    """Classify one intent by the verified signature in diagnostic-source-of-truth."""
+    guard = projection.get("deadlineGuardApplied")
+    if guard is False:
+        return "GUARD_NOT_APPLIED"
+    if (
+        guard is True
+        and projection.get("reason") == "HOMEY_EXECUTOR_DEADLINE_GUARD"
+        and projection.get("authoritySelector") == "PI"
+        and safety.get("deadlineStateSource") == "PI_CONTROL_COMMAND"
+    ):
+        return "DEADLINE_DRIVEN"
+    return "UNKNOWN"
+
+
+def _annotate_deadline_execution(ev_telemetry, ev_control):
+    """Label each five-minute point from control events recorded in that bucket only."""
+    buckets = defaultdict(set)
+    for event in ev_control:
+        at = _parse_ts(event.get("atLocal"))
+        if at is not None:
+            buckets[int(at.timestamp() // 300)].add(
+                event.get("deadlineExecution") or "UNKNOWN"
+            )
+    for point in ev_telemetry:
+        at = _parse_ts(point.get("atLocal"))
+        states = buckets.get(int(at.timestamp() // 300), set()) if at else set()
+        known = states - {"UNKNOWN"}
+        point["deadlineExecution"] = (
+            "MIXED" if len(known) > 1
+            else next(iter(known)) if len(states) == 1 and known
+            else "UNKNOWN"
+        )
+
+
+def _deadline_outcomes(semantic_events):
+    """Summarise how each deadline request ended, from recorded lifecycle events.
+
+    Only requests whose end was recorded that day are listed. Delivered energy
+    is integrated per telemetry sample, so the last sample can arrive just after
+    the deadline. Later charging must not turn a missed deadline into a success.
+    """
+    requests = {}
+
+    def request(request_id):
+        return requests.setdefault(request_id, {
+            "requestId": request_id, "outcome": None, "endedAtLocal": None,
+            "deadlineAt": None, "goalKWh": None, "maxA": None,
+            "remainingKWhAtEnd": None, "goalReachedLaterAtLocal": None,
+        })
+
+    def finish(item, outcome, at_local):
+        item["outcome"] = outcome
+        item["endedAtLocal"] = item["endedAtLocal"] or at_local
+
+    for event in semantic_events:
+        after = event.get("after")
+        before = event.get("before")
+        after = after if isinstance(after, dict) else {}
+        before = before if isinstance(before, dict) else {}
+        at_local = event.get("atLocal")
+        at = _parse_ts(at_local)
+        if at is None:
+            continue
+
+        if event.get("stateKey") == "ev.deadline.command":
+            previous_id = before.get("requestId")
+            # A finished command stays active until the next one replaces it.
+            # Without a record from this day, its real end is unknown.
+            if (
+                previous_id in requests
+                and before.get("active") is True
+                and (
+                    after.get("active") is not True
+                    or after.get("requestId") != previous_id
+                )
+                and request(previous_id)["outcome"] is None
+            ):
+                finish(
+                    request(previous_id),
+                    "REPLACED" if after.get("active") is True else "CANCELLED",
+                    at_local,
+                )
+            if after.get("active") is True and after.get("requestId"):
+                item = request(after["requestId"])
+                item["goalKWh"] = after.get("goalKWh")
+                item["maxA"] = after.get("maxA")
+
+        elif (
+            event.get("stateKey") == "ev.deadline.status"
+            and after.get("requestId")
+        ):
+            item = request(after["requestId"])
+            status = after.get("status")
+            if item["outcome"] not in (None, "EXPIRED_WITH_SHORTFALL"):
+                continue
+            ended = _parse_ts(item["endedAtLocal"])
+            late = (
+                ended is not None
+                and at - ended > DEADLINE_FINAL_TELEMETRY_GRACE
+            )
+            if late:
+                if status == "GOAL_COMPLETE" and not item["goalReachedLaterAtLocal"]:
+                    item["goalReachedLaterAtLocal"] = at_local
+                continue
+            item["deadlineAt"] = after.get("deadlineAt") or item["deadlineAt"]
+            if status in ("TRACKING", "EXPIRED", "GOAL_COMPLETE"):
+                item["remainingKWhAtEnd"] = after.get("remainingKWh")
+            if status == "GOAL_COMPLETE":
+                finish(item, "GOAL_REACHED", at_local)
+            elif status == "EXPIRED":
+                finish(item, "EXPIRED_WITH_SHORTFALL", at_local)
+
+    return [item for item in requests.values() if item["outcome"]]
+
 
 def _ev_intent_reason_context(raw_json):
     context = {
@@ -537,6 +649,13 @@ def _ev_intent_reason_context(raw_json):
         "equalizerTelemetryAgeSec": None,
         "p1PhaseCurrentsA": None,
         "offeredBelowRequestedA": None,
+        "deadlineExecution": None,
+        "authoritySelector": None,
+        "deadlineStateSource": None,
+        "deadlineGuardApplied": None,
+        "deadlineAt": None,
+        "deadlineMaxA": None,
+        "deadlineRemainingKWh": None,
     }
     if not raw_json:
         return context
@@ -563,6 +682,17 @@ def _ev_intent_reason_context(raw_json):
     ev = targets.get("ev") if isinstance(targets, dict) else {}
     if not isinstance(ev, dict):
         ev = {}
+
+    safety = intent.get("safety")
+    if not isinstance(safety, dict):
+        safety = {}
+    for key in (
+        "authoritySelector", "deadlineGuardApplied", "deadlineAt",
+        "deadlineMaxA", "deadlineRemainingKWh",
+    ):
+        context[key] = projection.get(key)
+    context["deadlineStateSource"] = safety.get("deadlineStateSource")
+    context["deadlineExecution"] = _deadline_execution(projection, safety)
 
     context["intentReason"] = projection.get("reason")
     context["intentSource"] = ev.get("source")
@@ -774,16 +904,18 @@ def _deadline_semantics(payload, reference_time):
     }
 
 
-def _annotate_deadline_semantics(ev_telemetry, planner_window, flex_context):
-    for point in ev_telemetry:
-        point["deadlineSemantics"] = _deadline_semantics(
-            point,
-            point.get("atLocal"),
-        )
-
+def _annotate_deadline_semantics(planner_window, flex_context):
     for point in planner_window:
         deadline = point.get("deadline")
-        if isinstance(deadline, dict):
+        if isinstance(deadline, dict) and deadline.get("active") is not True:
+            # The snapshot copies the legacy Homey flag. It shows what the
+            # planner was given, not that no deadline was being executed.
+            deadline["deadlineSemantics"] = {
+                "effective": None,
+                "state": "UNKNOWN",
+                "reason": "LEGACY_FLAG_NOT_AUTHORITATIVE",
+            }
+        elif isinstance(deadline, dict):
             deadline["deadlineSemantics"] = _deadline_semantics(
                 deadline,
                 point.get("snapshotGeneratedAtLocal"),
@@ -1056,7 +1188,7 @@ def _budget_compact_evidence(evidence, limits):
             ("charging",),
             ("observedPhaseMode",),
             ("chargeState",),
-            ("deadlineActive",),
+            ("deadlineExecution",),
             ("managerDecision",),
             ("managerReason",),
         ),
@@ -1077,6 +1209,7 @@ def _budget_compact_evidence(evidence, limits):
             ("deviceHealthStatus",),
             ("phaseMode",),
             ("intentReason",),
+            ("deadlineExecution",),
             ("realtimePhaseReason",),
             ("realtimeCurrentReason",),
             ("easeeRequestedA",),
@@ -2115,6 +2248,8 @@ def build_evidence(day, question="", conversation_context=None):
     ev_telemetry_all = _ev_telemetry(day)
     quooker_events_all = _quooker_events(day)
     semantic_events_all, semantic_event_coverage = _semantic_events(day)
+    _annotate_deadline_execution(ev_telemetry_all, ev_control_all)
+    deadline_outcomes = _deadline_outcomes(semantic_events_all)
     current_deadline_command = _current_deadline_command(day)
     timeline_all = _timeline(day)
 
@@ -2182,6 +2317,9 @@ def build_evidence(day, question="", conversation_context=None):
                 omitted_fields.append("evTelemetry5m")
             if ev_control:
                 omitted_fields.append("evControlEvents")
+            if deadline_outcomes:
+                omitted_fields.append("deadlineOutcomes")
+            deadline_outcomes = []
             ev_telemetry = []
             ev_control = []
         if "QUOOKER" not in topics:
@@ -2233,7 +2371,7 @@ def build_evidence(day, question="", conversation_context=None):
                 ("charging",),
                 ("observedPhaseMode",),
                 ("chargeState",),
-                ("deadlineActive",),
+                ("deadlineExecution",),
                 ("managerDecision",),
                 ("managerReason",),
             ),
@@ -2251,6 +2389,7 @@ def build_evidence(day, question="", conversation_context=None):
                 ("deviceHealthStatus",),
                 ("phaseMode",),
                 ("intentReason",),
+                ("deadlineExecution",),
                 ("realtimePhaseReason",),
                 ("realtimeCurrentReason",),
             ("easeeRequestedA",),
@@ -2322,9 +2461,7 @@ def build_evidence(day, question="", conversation_context=None):
         if len(flex_context) < len(flex_context_all):
             compacted_fields.append("flexContextWindow")
 
-    _annotate_deadline_semantics(
-        ev_telemetry, planner_window, flex_context
-    )
+    _annotate_deadline_semantics(planner_window, flex_context)
     forecast_actual = _forecast_vs_actual_15m(day, anchors)
 
     selected_counts = {
@@ -2386,6 +2523,7 @@ def build_evidence(day, question="", conversation_context=None):
             "evTelemetry": "Homey canonical state push -> ems-history.sqlite",
             "evControlEvents": "Homey observability LAN push -> ems-history.sqlite",
             "quookerEvents": "Homey Quooker observability LAN push -> ems-history.sqlite",
+            "deadlineOutcomes": "derived from semantic_events deadline command and status changes",
             "semanticEvents": "Pi-local semantic observer -> ems-history.sqlite semantic_events",
             "currentDeadlineCommand": "Pi canonical runtime /home/jeroen/ems/data/tesla-deadline-command.json",
             "planner": "planner-history.sqlite frozen decision snapshots",
@@ -2404,6 +2542,7 @@ def build_evidence(day, question="", conversation_context=None):
         "quookerEvents": quooker_events,
         "semanticEvents": semantic_events,
         "semanticEventCoverage": semantic_event_coverage,
+        "deadlineOutcomes": deadline_outcomes,
         "currentDeadlineCommand": current_deadline_command,
         "plannerDecisionWindow": planner_window,
         "flexContextWindow": flex_context,
@@ -2416,7 +2555,7 @@ def build_evidence(day, question="", conversation_context=None):
             "When evidenceSelection.mode is EXPLICIT_TIME_WINDOW or CONTEXT_TIME_WINDOW, timeline5m, evTelemetry5m, evControlEvents, quookerEvents and semanticEvents are intentionally scoped to the documented local window; absence outside that window is not evidence of no activity.",
             "When evidenceSelection.mode is TOPIC_DAY_SCOPE or DAY_SCOPE_COMPACT, compactedFields are bounded samples across the day and omittedFields were intentionally excluded as unrelated to the question; absence or omission is not evidence of no activity.",
             "evidenceSelection.inputBudget uses a conservative UTF-8 byte-based token estimate rather than the model tokenizer. If budget compaction is applied, budgetCompactedFields records the additional deterministic reductions; HARD_LIMIT_EXCEEDED prevents the model call.",
-            "EV deadline values may retain historical deadlineAt/remainingKWh metadata after the constraint becomes inactive; deadlineSemantics.effective is the authority for whether those values constrain the referenced decision time.",
+            "Planner and flex deadline values may retain historical deadlineAt/remainingKWh metadata; there deadlineSemantics.effective decides whether they constrain the referenced decision time. The planner snapshot copies a legacy flag, so effective=null means unknown. Use deadlineExecution for what drove charging and deadlineOutcomes for how a request ended.",
             "EV telemetry and control-event history only exist from their V0.2 commissioning onward; earlier gaps must not be backfilled by inference.",
             "Heating/WW flex-context history only exists from V0.4 flex-context archive commissioning onward; earlier gaps must not be backfilled from current JSON.",
             "Quooker adapter/actuator/detector history only exists from V0.4 Quooker evidence-push commissioning onward; earlier gaps must not be backfilled from current Homey Logic.",

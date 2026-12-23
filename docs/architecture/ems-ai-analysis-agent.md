@@ -408,9 +408,31 @@ Only `deadlineSemantics.effective=true` means the deadline may be treated as
 an active constraint for that historical decision. Inactive, expired/stale,
 complete or invalid metadata remains visible for audit but must not be used to
 explain urgency or allocation as if it were live. This annotation is applied to
-canonical EV telemetry, frozen planner deadline context and archived flex
-priority evidence. It changes analysis semantics only and does not alter EV
-deadline control behaviour.
+frozen planner deadline context and archived flex priority evidence. It changes
+analysis semantics only and does not alter EV deadline control behaviour.
+
+Correction of 23 December 2026: the legacy Homey metric
+`ev_deadline_active` was zero in every sample of a 30-day window in which
+deadlines were executed. The AI layer therefore no longer reads
+`ev_deadline_active`, `ev_deadline_max_a` or `ev_remaining_kwh`, and
+`deadlineSemantics` no longer applies to EV telemetry. Two read-only fields
+replace it:
+
+- `deadlineExecution` on `evControlEvents` and `evTelemetry5m` follows the
+  verified signature in `diagnostic-source-of-truth.md`: `DEADLINE_DRIVEN`,
+  `GUARD_NOT_APPLIED`, `MIXED` (telemetry points only) or `UNKNOWN`. A telemetry
+  point uses only events inside its own five minutes.
+  `GUARD_NOT_APPLIED` does not prove PV-opportunity charging.
+- `deadlineOutcomes` summarises recorded `semantic_events` per request:
+  `GOAL_REACHED`, `EXPIRED_WITH_SHORTFALL`, `CANCELLED` or `REPLACED`, with the
+  remaining kWh at the end. A final telemetry sample within five minutes after
+  expiry still counts. Later charging is reported separately and never turns a
+  missed deadline into a success. A request without any record on the selected
+  day is not listed, because a finished command stays active until it is replaced.
+
+Planner snapshots copy the same legacy flag. An inactive flag there now gives
+`deadlineSemantics.effective=null` (unknown), not `false`. Archives, planner,
+deadline state, Homey executor and physical control are unchanged.
 
 ### Durable semantic event history
 

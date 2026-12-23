@@ -132,8 +132,83 @@ def check_dense_history():
         assert generic["evidenceSelection"]["inputBudget"]["estimatedTokens"] <= ai.MODEL_INPUT_HARD_LIMIT_TOKENS
 
 
+def check_deadline_execution_evidence():
+    """Guard against the legacy flag hiding an executed deadline from the model."""
+    ai = load_module()
+
+    def intent(**changes):
+        projection = {
+            "reason": "HOMEY_EXECUTOR_DEADLINE_GUARD",
+            "authoritySelector": "PI",
+            "deadlineGuardApplied": True,
+            "deadlineAt": "2026-10-04T17:00:00Z",
+            "deadlineRemainingKWh": 2.5,
+            **changes,
+        }
+        return ai._ev_intent_reason_context({"intent": {
+            "policyProjection": projection,
+            "safety": {"deadlineStateSource": "PI_CONTROL_COMMAND"},
+        }})
+
+    driven = intent()
+    assert driven["deadlineExecution"] == "DEADLINE_DRIVEN"
+    assert driven["deadlineRemainingKWh"] == 2.5
+    released = intent(deadlineGuardApplied=False, reason="REALTIME_P1_HOLD")
+    assert released["deadlineExecution"] == "GUARD_NOT_APPLIED"
+    # An incomplete signature is missing evidence, not a negative.
+    assert intent(authoritySelector=None)["deadlineExecution"] == "UNKNOWN"
+
+    def at(minute):
+        return f"2026-10-04T18:{minute:02d}:00+02:00"
+
+    telemetry = [{"atLocal": at(m)} for m in (0, 5, 10, 15)]
+    ai._annotate_deadline_execution(telemetry, [
+        {"atLocal": at(1), **driven}, {"atLocal": at(6), **driven},
+        {"atLocal": at(8), **released}, {"atLocal": at(11), **released},
+    ])
+    assert [p["deadlineExecution"] for p in telemetry] == [
+        "DEADLINE_DRIVEN", "MIXED", "GUARD_NOT_APPLIED", "UNKNOWN",
+    ]
+
+    def command(minute, before, after):
+        return {"atLocal": at(minute), "stateKey": "ev.deadline.command",
+                "before": before, "after": after}
+
+    def status(minute, request, value, remaining):
+        return {"atLocal": at(minute), "stateKey": "ev.deadline.status",
+                "before": None, "after": {"requestId": request, "status": value,
+                                          "remainingKWh": remaining}}
+
+    def outcome(*events):
+        return [(o["requestId"], o["outcome"], o["remainingKWhAtEnd"])
+                for o in ai._deadline_outcomes(events)]
+
+    on = {"requestId": "a", "active": True, "goalKWh": 5}
+    assert outcome(command(0, {}, on), status(1, "a", "TRACKING", 5)) == []
+    # The last telemetry sample may complete the goal just after expiry.
+    assert outcome(status(0, "a", "EXPIRED", 0.1), status(2, "a", "GOAL_COMPLETE", 0)) == [
+        ("a", "GOAL_REACHED", 0)]
+    assert outcome(status(0, "a", "EXPIRED", 1.5), status(2, "a", "EXPIRED", 1.4)) == [
+        ("a", "EXPIRED_WITH_SHORTFALL", 1.4)]
+    # Later charging does not turn a missed deadline into a success.
+    late = ai._deadline_outcomes([
+        status(0, "a", "EXPIRED", 1.5), status(40, "a", "GOAL_COMPLETE", 0)])
+    assert late[0]["outcome"] == "EXPIRED_WITH_SHORTFALL"
+    assert late[0]["remainingKWhAtEnd"] == 1.5
+    assert late[0]["goalReachedLaterAtLocal"] == at(40)
+    assert outcome(
+        command(0, {}, on), status(1, "a", "TRACKING", 4),
+        command(2, on, {"requestId": "b", "active": True}),
+        command(3, {"requestId": "b", "active": True}, {"requestId": "b", "active": False}),
+        status(4, "b", "INACTIVE", 0),
+    ) == [("a", "REPLACED", 4), ("b", "CANCELLED", None)]
+    # A request that ended on an earlier day is not reported as replaced today.
+    assert outcome(command(0, on, {"requestId": "b", "active": True})) == []
+
+
 def main():
     check_dense_history()
+    check_deadline_execution_evidence()
     ai = load_module()
 
     inactive = ai._deadline_semantics(
@@ -171,12 +246,6 @@ def main():
     assert active["effective"] is True
     assert active["state"] == "ACTIVE"
 
-    telemetry = [{
-        "atLocal": "2026-10-04T08:00:00+02:00",
-        "deadlineActive": False,
-        "remainingKWh": 3.85,
-        "deadlineAt": "2026-09-20T07:00:00Z",
-    }]
     planner = [{
         "snapshotGeneratedAtLocal": "2026-10-04T08:00:00+02:00",
         "deadline": {
@@ -197,10 +266,10 @@ def main():
         },
     }]
 
-    ai._annotate_deadline_semantics(telemetry, planner, flex)
+    ai._annotate_deadline_semantics(planner, flex)
 
-    assert telemetry[0]["deadlineSemantics"]["state"] == "INACTIVE"
-    assert planner[0]["deadline"]["deadlineSemantics"]["effective"] is False
+    # A legacy planner flag must not be presented as proof of no deadline.
+    assert planner[0]["deadline"]["deadlineSemantics"]["effective"] is None
     assert flex[0]["priority"]["ev"]["deadlineSemantics"]["state"] == "EXPIRED_OR_STALE"
 
     instructions = ai.SYSTEM_INSTRUCTIONS
