@@ -462,6 +462,12 @@ differ by more than 1 kWh and 10%. On 22 December 2026 the meter gave 14.6 kWh a
 recorded power 6.6 kWh. Differences that disappear together with an adjacent day are
 ignored, because the meter can lag past midnight.
 
+On such a day `probableUnrecordedCharging` lists periods in which EMS asked for at
+least 6 A, the recorded Tesla power was zero, and the grid meter showed at least
+1000 W on every phase for 15 minutes or more. Recorded charger values in these
+periods become unknown. Single-phase charging and charging behind solar power on the
+same phase are not detected.
+
 ### Evidence day selection
 
 All other evidence uses one local day. The web page always requests
