@@ -1580,7 +1580,11 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
-AI unrecorded charging (23 December 2026; source change, Pi deployment pending): on
+AI Quatt performance (23 December 2026; source change, Pi deployment pending): the AI
+service compares heat per kWh of electricity with other days at the same outside
+temperature. Read-only analysis change only.
+
+AI unrecorded charging (23 December 2026; live on the Pi since that day): on
 days with incomplete Tesla data the AI service marks periods in which the car was
 probably charging without charger data. On 22 December between 11:00 and 12:50 the
 control path recorded a failed resume while the grid meter showed three-phase load.

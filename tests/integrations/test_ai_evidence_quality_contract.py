@@ -523,6 +523,62 @@ def check_hidden_charging():
     assert "chargerDataUnreliable" not in control[-1]
 
 
+def check_quatt_performance():
+    """Cold weather must not look like a fault, and a real drop must be found."""
+    import sqlite3
+    from datetime import datetime
+    from test_ai_v0_3_context_contract import create_history
+
+    ai = load_module()
+    day = date(2026, 12, 23)
+    now = datetime(2026, 12, 23, 13, 0, tzinfo=ai.timezone.utc)
+    cold = {day - timedelta(days=back) for back in (9, 8, 2)}
+    faulty = day - timedelta(days=1)
+    with tempfile.TemporaryDirectory() as temp:
+        history = Path(temp) / "history.sqlite"
+        create_history(history)
+        ai.HISTORY_DB = str(history)
+        assert ai._quatt_performance(day, now)["available"] is False
+        with sqlite3.connect(history) as con:
+            con.executescript("""
+                INSERT INTO metrics(id,metric_key) VALUES (70,'hp1_thermal_power_w'),
+                    (71,'hp2_thermal_power_w'),(72,'outside_temperature_c'),
+                    (73,'gas_meter_m3');
+            """)
+            meter = 1000.0
+            for back in range(40, -1, -1):
+                item = day - timedelta(days=back)
+                start = ai._bounds(item)[0]
+                con.execute(
+                    "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
+                    " VALUES(?,1,73,?)", (ai._iso_z(start - timedelta(minutes=3)), meter))
+                meter += 5 if item in cold else 1
+                ratio = 2.2 if item in cold else 3.0 if item == faulty else 4.0
+                for quarter in range(56 if back == 0 else 96):
+                    at = ai._iso_z(start + timedelta(minutes=15 * quarter))
+                    for metric, average, energy in (
+                        (1, 800, 200), (70, 400 * ratio, 100 * ratio),
+                        (71, 400 * ratio, 100 * ratio),
+                        (72, -1 if item in cold else 5, None)):
+                        con.execute(
+                            "INSERT INTO measurements_15m(slot_start_utc,device_id,"
+                            "metric_id,value_avg,energy_wh) VALUES(?,7,?,?,?)",
+                            (at, metric, average, energy))
+        result = ai._quatt_performance(day, now)
+
+    days = {item["fromDate"]: item for item in result["days"]}
+    chilly = days["2026-12-21"]
+    assert (chilly["heatPerKWh"], chilly["assessment"]) == (2.2, "NORMAL")
+    assert (chilly["electricKWh"], chilly["heatKWh"], chilly["gasM3"]) == (19.2, 42.2, 5)
+    bad = days["2026-12-22"]
+    assert (bad["heatPerKWh"], bad["deviationPct"]) == (3, -25)
+    assert bad["assessment"] == "WORSE_THAN_NORMAL"
+    assert days["2026-12-20"]["assessment"] == "NORMAL"
+    assert days["2026-12-23"]["coveragePct"] == 100 and days["2026-12-23"]["gasM3"] is None
+    assert result["previousCalendarWeek"]["fromDate"] == "2026-12-14"
+    assert [row["outsideFromC"] for row in result["normalByOutsideTemperature"]] == [-3, 3]
+
+
 def check_canonical_pv():
     """Frozen Homey GoodWe power must not appear as solar power or house load."""
     import sqlite3
@@ -610,6 +666,7 @@ def main():
     check_question_day_selection()
     check_consumer_overview()
     check_hidden_charging()
+    check_quatt_performance()
     check_canonical_pv()
     check_energy_periods()
     check_ev_surplus_day()
