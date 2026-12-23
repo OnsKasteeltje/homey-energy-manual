@@ -1065,6 +1065,18 @@ _CONTEXT_REF_RE = re.compile(
 )
 
 
+# "Deze week" or "afgelopen maand" counts back from today, not from an earlier question.
+_OWN_PERIOD_RE = re.compile(
+    r"\b(?:(?:deze|vorige)\s+(?:week|maand)"
+    r"|(?:de\s+)?(?:afgelopen|laatste)\s+(?:\w+\s+)?(?:dagen|week|weken|maand|maanden)"
+    r"|nu|momenteel|op\s+dit\s+moment)\b",
+    re.IGNORECASE,
+)
+# "Slechter dan" and "meer dan" compare; they do not refer to an earlier question.
+_COMPARISON_RE = re.compile(
+    r"\b(?!wanneer\b|hier\b|waar)\w*ers?\s+dan\b", re.IGNORECASE)
+
+
 def _validate_conversation_context(value):
     if value in (None, []):
         return []
@@ -1089,7 +1101,8 @@ def _validate_conversation_context(value):
 
 
 def _is_contextual_followup(question):
-    return _CONTEXT_REF_RE.search(question or "") is not None
+    text = _OWN_PERIOD_RE.sub(" ", question or "")
+    return _CONTEXT_REF_RE.search(_COMPARISON_RE.sub(" ", text)) is not None
 
 
 _MONTHS = {
@@ -1161,7 +1174,11 @@ def _select_day(requested, question, conversation_context, today):
     if requested not in (None, "", "today"):
         return default, {"source": "REQUEST", "otherDatesNotCovered": []}
     source, days = "QUESTION", _dates_in_text(question, today)
-    if not days and _is_contextual_followup(question):
+    if (
+        not days
+        and not _OWN_PERIOD_RE.search(question or "")
+        and _is_contextual_followup(question)
+    ):
         source = "CONVERSATION"
         for item in reversed(conversation_context or []):
             if item["role"] == "user":
@@ -1205,7 +1222,8 @@ def _question_topics(question, conversation_context=None):
 
 
 def _context_followup_anchors(question, day, conversation_context=None):
-    if not _is_contextual_followup(question):
+    # An earlier clock time does not apply to a question about its own period.
+    if not _is_contextual_followup(question) or _OWN_PERIOD_RE.search(question or ""):
         return []
     for item in reversed(conversation_context or []):
         anchors = _explicit_question_anchors(item.get("content"), day)

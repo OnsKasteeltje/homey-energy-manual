@@ -659,6 +659,20 @@ def check_question_day_selection():
                {"role": "assistant", "content": "Op 23 december 2026 is geen bewijs."}]
     assert select("Waarom dan?", context=context) == ("2026-12-20", "CONVERSATION", [])
     assert select("Hoeveel PV vandaag?", context=context)[0] == "2026-12-23"
+    # A period of its own or a comparison is not a reference to the earlier question.
+    for text in (
+        "Hoe presteert de Quatt deze week?", "En hoe was die vorige week?",
+        "Welke dagen presteerde de Quatt de afgelopen maand slechter dan normaal?",
+        "Was het verbruik de laatste 14 dagen hoger?", "Is het nu kouder dan normaal?",
+        "Laadde hij langzamer dan normaal?",
+    ):
+        assert select(text, context=context) == ("2026-12-23", "DEFAULT_TODAY", []), text
+    timed = [{"role": "user", "content": "Laden op 20 december om 19:10?"}]
+    assert ai._context_followup_anchors("En die deze week?", today, timed) == []
+    assert len(ai._context_followup_anchors("Waarom dan?", today, timed)) == 1
+    for text in ("Wanneer dan?", "En die dag?", "Hoe zat het met de vorige?",
+                 "Waarom stopte het toen op dit tijdslot?", "Was dat meer dan die dag ervoor?"):
+        assert select(text, context=context)[:2] == ("2026-12-20", "CONVERSATION"), text
 
 
 def main():
