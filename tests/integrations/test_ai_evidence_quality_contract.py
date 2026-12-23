@@ -333,6 +333,59 @@ def check_ev_surplus_day():
     assert [c["connected"] for c in result["connectionChanges"]] == [False, True]
 
 
+def check_energy_periods():
+    """Week totals must come from meter differences, with gaps and resets visible."""
+    import sqlite3
+    from datetime import datetime
+    from test_ai_v0_3_context_contract import create_history
+
+    ai = load_module()
+    day = date(2026, 12, 23)  # Wednesday
+    now = datetime(2026, 12, 23, 13, 0, tzinfo=ai.timezone.utc)
+    with tempfile.TemporaryDirectory() as temp:
+        history = Path(temp) / "history.sqlite"
+        create_history(history)
+        ai.HISTORY_DB = str(history)
+        with sqlite3.connect(history) as con:
+            con.execute("INSERT INTO devices(id,device_key) VALUES(50,'battery_alphaess')")
+            for ident, key in enumerate(
+                ("battery_charge_total_kwh", "battery_discharge_total_kwh",
+                 "energy_delivered_kwh"), 50):
+                con.execute("INSERT INTO metrics(id,metric_key) VALUES(?,?)", (ident, key))
+
+            def add(at, device, metric, value):
+                con.execute(
+                    "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
+                    " VALUES(?,?,?,?)", (ai._iso_z(at), device, metric, value))
+
+            for back in range(31):
+                at = ai._bounds(day - timedelta(days=back))[0] - timedelta(minutes=2)
+                if back != 3:  # no battery reading at the start of 20 December
+                    add(at, 50, 50, 200 - 2 * back)
+                if back <= 4:  # discharge meter available since 19 December
+                    add(at, 50, 51, 100 - back)
+                add(at, 5, 52, 10 if back < 2 else 900)  # meter replaced
+            add(now - timedelta(minutes=5), 50, 50, 201.5)
+            add(now - timedelta(minutes=5), 50, 51, 100.1)
+        result = ai._energy_periods(day, now)
+
+    week = result["last7Days"]
+    assert (week["fromDate"], week["toDate"]) == ("2026-12-17", "2026-12-23")
+    assert week["values"]["batteryChargedKWh"]["kWh"] == 13.5
+    assert week["values"]["batteryChargedKWh"]["complete"] is True
+    assert week["values"]["batteryDischargedKWh"] == {
+        "kWh": 4.1, "complete": False, "measuredFromDate": "2026-12-19"}
+    assert week["values"]["teslaChargedKWh"]["kWh"] is None
+    assert week["values"]["gridImportKWh"]["kWh"] is None
+    last = result["previousCalendarWeek"]
+    assert (last["fromDate"], last["toDate"]) == ("2026-12-14", "2026-12-20")
+    assert last["values"]["batteryChargedKWh"]["kWh"] == 14
+    assert result["thisCalendarWeek"]["fromDate"] == "2026-12-21"
+    days = {item["date"]: item["batteryChargedKWh"] for item in result["days"]}
+    assert len(days) == 31 and days["2026-12-23"] == 1.5 and days["2026-12-18"] == 2
+    assert days["2026-12-19"] is None and days["2026-12-20"] is None
+
+
 def check_question_day_selection():
     """A question about an earlier day must not be answered with today's evidence."""
     ai = load_module()
@@ -374,6 +427,7 @@ def check_question_day_selection():
 def main():
     check_dense_history()
     check_question_day_selection()
+    check_energy_periods()
     check_ev_surplus_day()
     check_battery_evidence()
     check_deadline_execution_evidence()

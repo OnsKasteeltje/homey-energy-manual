@@ -422,9 +422,18 @@ The controller uses a two-minute average, so shorter peaks can be missing. The m
 must explain `REALTIME_P1_HOLD`, `HOLD_MODE` and `MODE_OFF` as results of the
 controller, not as causes or user settings.
 
+### Energy over several days
+
+`energyPeriods` lets the agent answer questions about a week or a month. It contains
+battery charge and discharge (DC), Tesla charging, and grid import and export for the
+last 31 days, the last 7 and 30 days, and this and the previous calendar week. All
+values are differences of cumulative meters; power samples are never integrated.
+Missing readings and meter resets give null, and incomplete periods are marked. The
+Quatt, the boiler and appliances are not included.
+
 ### Evidence day selection
 
-One answer uses the evidence of one local day. The web page always requests
+All other evidence uses one local day. The web page always requests
 `today`, so the service first looks for a past date in the question: `20 december`,
 `20-12-2026`, `2026-12-20`, `gisteren`, `eergisteren` or `afgelopen zondag`. A
 follow-up such as "Waarom dan?" reuses the last date the user named. Without a
