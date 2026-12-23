@@ -150,7 +150,7 @@ class HistoryKissTest(unittest.TestCase):
                 for device, metric, value in (
                     (1, 1, 100 + 0.1 * i), (1, 2, 50), (2, 3, 1000)):
                     db.execute("INSERT INTO measurements VALUES (?,?,?,?,?,?)", (
-                        f"2026-12-22T02:{minute:02d}:00Z", device, metric, value,
+                        f"2026-10-26T02:{minute:02d}:00Z", device, metric, value,
                         300, "observed"))
             db.commit()
             db.close()
