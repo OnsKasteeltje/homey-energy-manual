@@ -52,7 +52,7 @@ class TestEvRealtimeDeadlineContract(unittest.TestCase):
         self.assertEqual(policy["schema"], "EMS_PI_EV_PHASE_POLICY_V0.1")
         self.assertTrue(policy["shadowOnly"])
         self.assertEqual(policy["allowedModes"], ["OFF", "1P", "3P"])
-        self.assertEqual(policy["start1p_W"], 1500)
+        self.assertEqual(policy["start1p_W"], 1350)
         self.assertEqual(policy["stop1p_W"], 1100)
         self.assertEqual(policy["enter3p_W"], 4400)
         self.assertEqual(policy["leave3p_W"], 3600)

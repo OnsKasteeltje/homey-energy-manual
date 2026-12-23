@@ -2,6 +2,7 @@ import {estimateCharge,formatDuration,deadlineFeedback} from "./tesla-deadline-e
 
 const $=id=>document.getElementById(id);
 let saving=false;
+let manualRequest=null;
 let savedValues=null;
 let retryFingerprint=null;
 let retryRequestId=null;
@@ -51,10 +52,12 @@ function updateSaveButton(){
   if(saving){b.disabled=true;b.textContent="Opslaan…";return;}
   const unchanged=sameValues(values(),savedValues);
   b.disabled=unchanged;
-  b.textContent=unchanged?"Opgeslagen":"Opslaan";
+  b.textContent=unchanged?"Opgeslagen":"Deadline opslaan";
 }
 function setBusy(on){
   saving=on;
+  $("tesla-now").disabled=on;
+  $("tesla-cancel").disabled=on;
   updateSaveButton();
 }
 function message(text,state=""){
@@ -65,7 +68,13 @@ function accepted(cmd){
   $("current-soc").value=cmd.currentSoc??"";
   $("target-soc").value=cmd.targetSoc??"";
   $("deadline").value=cmd.deadline??"";
-  $("max-a").value=cmd.maxA??"";
+  $("max-a").value=cmd.chargeNow?"":cmd.maxA??"";
+  manualRequest=cmd.chargeNow===true?cmd.requestId:null;
+  if(manualRequest){
+    $("tesla-command-state").textContent="NU LADEN";
+    $("tesla-summary").textContent="3 × 14 A aangevraagd tot loskoppelen";
+    return;
+  }
   $("tesla-command-state").textContent=cmd.active===true?"ACTIEF":"INACTIEF";
   $("tesla-summary").textContent=cmd.active===true?`${cmd.currentSoc}% → ${cmd.targetSoc}% · uiterlijk ${String(cmd.deadline).replace("T"," ")} · max ${cmd.maxA} A`:"Geen actieve deadline-opdracht";
 }
@@ -83,24 +92,25 @@ function idempotencyKey(active,v){
   }
   return retryRequestId;
 }
-async function submit(active){
+async function submit(active,manual=false){
   if(saving)return;
-  const v=values(),problem=active?validate(v):"";
+  const v=manual?{mode:"CHARGE_NOW"}:values(),problem=active&&!manual?validate(v):"";
   if(problem){message(problem,"error");return;}
-  const pin=window.prompt("Voer de Tesla-control PIN in:");
+  const pin=window.prompt(manual?"Nu Laden vervangt de deadline. Voer de Tesla-control PIN in:":"Voer de Tesla-control PIN in:");
   if(pin===null)return;
   setBusy(true);
-  message(active?"Deadline lokaal opslaan…":"Deadline lokaal uitschakelen…","pending");
+  message(manual?"Nu Laden aanvragen…":active?"Deadline lokaal opslaan…":"Opdracht uitschakelen…","pending");
   try{
     const r=await fetch("/web/commands/tesla",{
       method:"POST",cache:"no-store",
       headers:{"Content-Type":"application/json","X-Tesla-Control-Pin":pin},
-      body:JSON.stringify({active,deadline:active?v.deadline:"",currentSoc:active?v.currentSoc:null,
+      body:JSON.stringify(manual?{active:true,...v,clientRequestId:idempotencyKey(true,v)}:{active,deadline:active?v.deadline:"",currentSoc:active?v.currentSoc:null,
         targetSoc:active?v.targetSoc:null,maxA:active?v.maxA:11,clientRequestId:idempotencyKey(active,v)})
     });
     const j=await r.json().catch(()=>({}));
     if(!r.ok||j?.ok!==true){
-      throw new Error(r.status===403?"Gebruik de Tailscale-website voor opdrachten.":
+      throw new Error(j?.error==="TESLA_NOT_CONNECTED_OR_STALE"?"Geen recente bevestiging dat de Tesla is aangesloten.":
+        r.status===401?"Onjuiste pincode.":r.status===403?"Gebruik de Tailscale-website voor opdrachten.":
         r.status===503?"Pi-commandservice niet geconfigureerd of beschikbaar.":
         j?.error||"HTTP "+r.status);
     }
@@ -119,9 +129,11 @@ async function submit(active){
 async function save(){return submit(true);}
 async function cancel(){return submit(false);}
 
+$("tesla-now")?.addEventListener("click",()=>submit(true,true));
 $("tesla-save")?.addEventListener("click",save);
 $("tesla-cancel")?.addEventListener("click",cancel);
-window.addEventListener("ems:tesla-command-rendered",()=>{
+window.addEventListener("ems:tesla-command-rendered",event=>{
+  accepted(event.detail);
   savedValues=values();
   updateSaveButton();
   renderEstimate();
@@ -136,3 +148,19 @@ window.addEventListener("ems:tesla-command-rendered",()=>{
 });
 
 renderEstimate();
+
+// Refresh only the status while manual charging is selected. Preserve draft inputs.
+window.setInterval(async()=>{
+  if(!manualRequest||saving||document.hidden)return;
+  const id=manualRequest;
+  try{
+    const response=await fetch("/web/commands/current",{cache:"no-store"});
+    if(!response.ok)return;
+    const cmd=(await response.json()).tesla;
+    if(!cmd||saving||manualRequest!==id||cmd.requestId===id)return;
+    manualRequest=cmd.chargeNow?cmd.requestId:null;
+    $("tesla-command-state").textContent=cmd.chargeNow?"NU LADEN":cmd.active?"ACTIEF":"INACTIEF";
+    $("tesla-summary").textContent=cmd.active||cmd.chargeNow?"Opdracht gewijzigd. Herlaad voor details.":"Nu Laden beëindigd.";
+    message("");
+  }catch{ /* Keep the last accepted command during a network interruption. */ }
+},15000);

@@ -105,6 +105,19 @@ class TestDeadlinePlannerIndependence(unittest.TestCase):
         ):
             return server.current_control_command()
 
+    def test_manual_with_and_without_planner(self):
+        with patch.object(server, "charge_now_request", return_value="session"):
+            for error in (None, ValueError("PLAN_STALE")):
+                command = self.command(load_error=error)
+                self.assertEqual(command["deadline"]["status"], "CHARGE_NOW")
+                self.assertEqual(command["deadline"]["maxA"], 14)
+                self.assertNotIn("deadlineAt", command["deadline"])
+                self.assertFalse(command["realtime"]["ev"]["allowed"])
+                if error:
+                    self.assertIsNone(command["targets"]["ww"]["target_on"])
+            with self.assertRaisesRegex(ValueError, "CONTROL_EXECUTION_DISABLED"):
+                self.command(pol=dict(policy(), executionEnabled=False))
+
     def test_healthy_planner_keeps_existing_ev_ww_and_pv_targets(self):
         result = self.command()
         self.assertEqual(result["executionMode"], "PLANNER")

@@ -2096,3 +2096,23 @@ private HTTP resources. No Homey, Caddy or control-chain restart is needed.
 The existing Pi AlphaESS collector expands its battery read from 0x0102 / 37 registers to 0x0100 / 46 registers, validated by one one-shot FC03 observation on the installed two-module unit. The second AC-power read (0x040C / 2) is unchanged: one connection, two FC03 requests and the existing five-minute timer. The additive snapshot contract and ten existing archive metrics remain unchanged. Twelve optional diagnostic observations are added to the same battery_alphaess device: aggregate reported voltage, cell-voltage extrema, temperature-extrema module IDs, BMS current and DC power limits, raw BMS version, warning and fault masks. Invalid optional fields are null/omitted, genuine zero limits retained, no backfill. Raw masks are not decoded as undocumented faults. DC limits are not AC headroom; temperature causality is unproven. See [integration details](../../services/pi/integrations/alphaess/README.md).
 
 READ_ONLY/SHADOW, ineligible for control and house balance; no additional collector, timer, service, API field, planner input, Modbus write or Homey change. Existing Live API ignores extra archive fields. Unverified 0x0124 remains excluded. AlphaESS remains sole autonomous controller. Repository placement is canonical. Existing installer/systemd contracts unchanged. Source preparation is not Pi deployment: require green architecture gate, targeted backup, existing runtime mapping and actual archive verification.
+
+## Nu Laden (kandidaat, 23 december 2026)
+
+Invoer v143 gebruikt de bestaande private Tesla-route en PIN. De opdracht
+CHARGE_NOW vervangt een deadline. De Pi slaat chargeNow=true met active=false
+op zodat de deadlineplanner geen SOC-doel of eindtijd afleidt. Een nieuwe deadline
+of uitschakelen vervangt de opdracht. Bij een losgekoppelde Tesla of ongeldige
+Core-telemetrie (ouder dan 420 seconden) beëindigt de status-API de opdracht
+bij state-ingest of control-uitlezing. De single-threaded HTTPServer serialiseert
+dit met het opslaan van opdrachten.
+
+Installeer eerst Homey Bridge v1.6.0 in de bestaande flow, daarna de Pi status-API,
+web-data en Invoer. De bridge ondersteunt de bestaande opdrachten en het extra
+CHARGE_NOW-signaal in het deadlinecontract. Bij uitval van de planner blijft
+alleen de geïsoleerde EV-route beschikbaar. Homey vereist bevestiging van Core
+en Easee en vraagt 3 × 14 A via de bestaande adapter, gate en writer.
+De bridge onthoudt het beëindigde requestId bij waargenomen loskoppeling.
+Loskoppelen en opnieuw aansluiten tussen twee metingen kan onopgemerkt blijven.
+Controleer na uitrol het feitelijke laadvermogen en de reset bij loskoppelen.
+Schakel de opdracht uit vóór terugzetten van de vorige bridge.

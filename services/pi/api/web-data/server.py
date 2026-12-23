@@ -948,6 +948,7 @@ def commands_current_resource():
         "schema": COMMANDS_API_SCHEMA,
         "tesla": {
             "active": active,
+            **({"chargeNow": True} if not active and tesla.get("chargeNow") is True else {}),
             "currentSoc": current_soc,
             "targetSoc": target_soc,
             "deadline": deadline,
