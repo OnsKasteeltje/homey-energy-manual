@@ -397,6 +397,18 @@ Observed phase mode may be derived from measured phase currents for correlation.
 When an explicit actuator/control event exists, its commanded and confirmed
 phase fields are the stronger explanation evidence.
 
+### Evidence day selection
+
+One answer uses the evidence of one local day. The web page always requests
+`today`, so the service first looks for a past date in the question: `20 december`,
+`20-12-2026`, `2026-12-20`, `gisteren`, `eergisteren` or `afgelopen zondag`. A
+follow-up such as "Waarom dan?" reuses the last date the user named. Without a
+usable date the answer covers today. An explicit API date other than `today` wins.
+
+`daySelection` records the source and any other dates in the question that are not
+covered. Dates without a year mean the latest occurrence. Upcoming and invalid
+dates are not guessed. This changes evidence selection only.
+
 ### EV deadline relevance semantics
 
 Deadline evidence can legitimately retain fields such as `deadlineAt` and

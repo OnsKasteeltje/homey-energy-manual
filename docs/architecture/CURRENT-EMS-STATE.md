@@ -1009,7 +1009,7 @@ The Pi exposes `GET /control/current`. A valid production response uses schema `
 
 The canonical local `ems-ev-deadline-command.path` watches the private Pi deadline command for changes and triggers `ems-ev-deadline-state.service`. The separate `ems-ev-deadline-state.timer` remains the derived-state watchdog. The read-only `ems-health` monitor therefore checks the active `.path` unit as `evDeadlineCommand`, and checks the state timer/service as `evDeadlineState`. The retired GitHub-fetch `ems-ev-deadline-command.timer` and `.service` must **not** be monitored or reactivated.
 
-### EV deadline start margin (23 December 2026; source merged, Pi activation pending)
+### EV deadline start margin (23 December 2026; LIVE, first real charging session still to be verified)
 
 The Pi deadline state now places `latestStartAt` 15 minutes earlier than the calculated charging time requires. In 30 days of history, several requests expired with a shortfall of about 0.5 kWh because charging started at the last calculated minute. Homey Bridge v1.5.9 already uses the earliest of the Pi value and its own calculation, so Homey is unchanged. Deadline, goal, `maxA`, expiry and safety gates are unchanged. Flex Priority treats the EV as `MUST` 15 minutes earlier as a result. The state builder runs from the repository checkout: updating that checkout activates the change at the next 60-second refresh, before any runtime deploy.
 
@@ -1576,8 +1576,13 @@ constraint. This is analysis-only normalization; the canonical EV deadline
 state machine, planner constraint logic, Homey executor and physical control
 paths are unchanged.
 
-AI deadline evidence correction (23 December 2026; source change, Pi deployment
-pending): the AI layer no longer reads the legacy `ev_deadline_active`,
+AI evidence day selection (23 December 2026; source change, Pi deployment
+pending): the web page always requests `today`, so questions about an earlier day
+were answered with evidence of the current day. The AI service now takes a past
+date from the question, or from the last user message for a follow-up, and records
+the choice in `daySelection`. Read-only analysis change only.
+
+AI deadline evidence correction (23 December 2026; live on the Pi since that day): the AI layer no longer reads the legacy `ev_deadline_active`,
 `ev_deadline_max_a` and `ev_remaining_kwh` metrics, because the first stayed zero
 while deadlines were executed. EV control and telemetry evidence now carries
 `deadlineExecution`, based on the executed deadline-guard intent, and
