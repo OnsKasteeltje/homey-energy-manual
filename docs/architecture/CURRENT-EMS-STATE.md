@@ -1580,6 +1580,11 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
+AI battery day values (23 December 2026; source change, Pi deployment pending):
+charged and discharged energy per day now has one source, `energyPeriods.days`,
+including own use. The agent no longer suggests a cause for mini-cycles: the backup
+reserve was off when the user checked it. Read-only analysis change.
+
 Day performance solar source (23 December 2026; source change, Pi deployment
 pending): from 25 October 2026 `ems-performance` takes solar power from
 `house_energy_intervals` instead of the frozen Homey values. Solar, house and flex

@@ -266,7 +266,6 @@ def check_battery_evidence():
         points, summary = ai._battery(day)
         assert [p["state"] for p in points] == ["CHARGING", "IDLE", "DISCHARGING"]
         assert summary["socPct"] == {"first": 40, "last": 39.5, "min": 39.5, "max": 41}
-        assert summary["chargedKWhDcCounter"] == 0.1
         assert summary["latest"]["bmsFaultMask"] == 0
         assert summary["lowSocCycling"]["detected"] is False
         assert summary["latest"]["sohPct"] is None
@@ -403,6 +402,7 @@ def check_energy_periods():
     assert last["values"]["batteryChargedKWh"]["kWh"] == 14
     assert result["thisCalendarWeek"]["fromDate"] == "2026-12-21"
     days = {item["date"]: item["batteryChargedKWh"] for item in result["days"]}
+    assert result["days"][-1]["batteryOwnUseKWh"] == 0.6  # 1.5 in, 0.1 out, 0.8 stored
     assert len(days) == 31 and days["2026-12-23"] == 1.5 and days["2026-12-18"] == 2
     assert days["2026-12-19"] is None and days["2026-12-20"] is None
 

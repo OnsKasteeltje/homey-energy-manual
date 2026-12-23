@@ -69,8 +69,6 @@ DAY_SCOPE_LIMITS = {
 BATTERY_METRICS = {
     "soc_pct": "socPct",
     "battery_ac_power_w": "acPowerW",
-    "battery_charge_total_kwh": "chargeTotalKWh",
-    "battery_discharge_total_kwh": "dischargeTotalKWh",
     "nominal_capacity_kwh": "nominalCapacityKWh",
     "soh_pct": "sohPct",
     "battery_cell_temp_min_c": "cellTempMinC",
@@ -181,8 +179,8 @@ Use forecastVsActual15m to distinguish forecast error from planner/control execu
 For EV control questions, evControlEvents[].intentReason, realtimePhaseReason and realtimeCurrentReason are recorded Homey control reasons, not model inference. If a zero target/IDLE event has one of these reasons, use it before saying the underlying cause is unknown. Rolling available-power fields in the same event may support that reason but must not be invented when absent.
 For EV session/charging interpretation, physical connection and measured charging evidence outrank actuator/controller state. If evControlEvents[].chargeState is plugged_out, treat FAILED, PAUSE_CONFIRM_TIMEOUT, STABLE, transitionStage, transitionFailure and similar actuator/control events only as controller diagnostics; they are not evidence that a vehicle was connected, charging, paused, or in a charging session. A plugged_out event with targetW=0 or actuatorTargetA=0 must not be described as a missed or interrupted charging session unless separate authoritative evidence proves a connected vehicle and actual charging. Prefer explicit chargeState plus measured Easee power/energy over actuator status when the two can be confused.
 When an EV is charging below a deadline/current request, compare the control requestedA/actuatorTargetA with Easee requestedA, Easee offeredA, measured Easee phase currents and Equalizer/P1 phase currents from evControlEvents before diagnosing a control failure. Easee requestedA matching the EMS request while offeredA is lower proves that the reduction occurred downstream of the EMS/Homey target. If fresh Equalizer evidence is present, describe the pattern as consistent with Equalizer/load-balancing constraint; do not claim the Equalizer as the unique cause unless the evidence explicitly proves that attribution.
-The home battery is an AlphaESS VitaPower that regulates itself; the EMS only observes it and never commands it. batteryTelemetry5m holds single samples taken every five minutes: acPowerW is positive when discharging and negative when charging. batterySummary covers the whole selected day, also when the points are limited to a time window. chargedKWhDcCounter and dischargedKWhDcCounter are DC counters with 0.1 kWh steps: do not derive AC efficiency from them, and do not integrate the five-minute power samples into energy. bmsWarningMask and bmsFaultMask equal to 0 mean that no warning or fault was reported; report another value as an undecoded code. For a status question, give the time of the last sample.
-batterySummary.lowSocCycling counts how often the battery switched between charging and discharging on this day while its state of charge was at most maxSocPct. When detected is true, report it for a battery question as repeated mini-cycles near the lower limit, which cost conversion losses; a possible cause is a backup-power reserve next to the discharge limit, but the evidence does not contain those settings. The samples are five minutes apart, so the real number of switches can be higher.
+The home battery is an AlphaESS VitaPower that regulates itself; the EMS only observes it and never commands it. batteryTelemetry5m holds single samples taken every five minutes: acPowerW is positive when discharging and negative when charging. batterySummary covers the whole selected day, also when the points are limited to a time window. For charged and discharged energy on one day, use the row of that date in energyPeriods.days. These are DC meters with 0.1 kWh steps: do not derive AC efficiency from them, and do not integrate the five-minute power samples into energy. bmsWarningMask and bmsFaultMask equal to 0 mean that no warning or fault was reported; report another value as an undecoded code. For a status question, give the time of the last sample.
+batterySummary.lowSocCycling counts how often the battery switched between charging and discharging on this day while its state of charge was at most maxSocPct. When detected is true, report it for a battery question as repeated mini-cycles near the lower limit, which cost conversion losses. The cause and the battery settings are not in the evidence, so do not suggest a cause. The samples are five minutes apart, so the real number of switches can be higher.
 houseW and otherHouseWDerived in timeline5m are calculated from PV and grid power without the battery. While the battery charges, its charging power is wrongly included in them; while it discharges, they are too low. When batteryTelemetry5m shows CHARGING or DISCHARGING in that period, say that these two values are distorted, and never present the difference as measured use of an appliance. For missing PV surplus, a charging battery is a supported explanation, because it takes the surplus before the grid meter sees it. Simultaneous discharge and EV charging does not prove that the battery supplied the car.
 Use flexContextWindow for historical Heating/WW eligibility and priority, and quookerEvents for Quooker adapter/actuator/detector evidence.
 Use semanticEvents as durable historical state-change evidence. provenanceClass=USER_INTENT_COMMAND proves that a user-intent command was recorded, but not that a physical device action occurred. provenanceClass=OBSERVED_STATE proves an observed state transition but does not identify who or what caused it. provenanceClass=DERIVED_STATE is Pi-derived state, and provenanceClass=SHADOW_DECISION is never proof of a physical write. The semantic-event archive starts at semanticEventCoverage.commissionedAt; its initial baseline creates no synthetic event, so absence before commissioning or absence of an event at baseline is not proof that no earlier change occurred.
@@ -1952,6 +1950,7 @@ def _energy_periods(day, now=None):
         "last30Days": period(day - timedelta(days=29)),
         "days": [{
             "date": item.isoformat(),
+            "batteryOwnUseKWh": own_use(i, i + 1),
             **{
                 name: (
                     None if None in values[i:i + 2] else used(values[i:i + 2]))
@@ -2019,12 +2018,6 @@ def _battery(day):
     def series(key):
         return [item[key] for item in ordered if item.get(key) is not None]
 
-    def counter(key):
-        values = series(key)
-        if len(values) < 2 or any(b < a for a, b in zip(values, values[1:])):
-            return None
-        return round(values[-1] - values[0], 1)
-
     soc = series("socPct")
     summary = {
         "available": True,
@@ -2034,8 +2027,6 @@ def _battery(day):
         "socPct": {
             "first": soc[0], "last": soc[-1], "min": min(soc), "max": max(soc),
         } if soc else None,
-        "chargedKWhDcCounter": counter("chargeTotalKWh"),
-        "dischargedKWhDcCounter": counter("dischargeTotalKWh"),
         "latest": {
             key: (series(key) or [None])[-1]
             for key in (
