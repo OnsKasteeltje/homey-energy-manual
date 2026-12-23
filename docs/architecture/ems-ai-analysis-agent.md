@@ -483,7 +483,9 @@ water. The gas boiler's flame signal is not available, so boiler support is neve
 All other evidence uses one local day. The web page always requests
 `today`, so the service first looks for a past date in the question: `20 december`,
 `20-12-2026`, `2026-12-20`, `gisteren`, `eergisteren` or `afgelopen zondag`. A
-follow-up such as "Waarom dan?" reuses the last date the user named. Without a
+follow-up such as "Waarom dan?" reuses the last date the user named. A question with
+its own period, such as "deze week", ends today instead, and a comparison such as
+"slechter dan" is not a follow-up. Without a
 usable date the answer covers today. An explicit API date other than `today` wins.
 
 `daySelection` records the source and any other dates in the question that are not

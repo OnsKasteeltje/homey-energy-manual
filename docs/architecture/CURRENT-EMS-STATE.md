@@ -1580,7 +1580,12 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
-AI Quatt performance (23 December 2026; source change, Pi deployment pending): the AI
+AI period questions (23 December 2026; source change, Pi deployment pending): a
+question about "deze week" or "afgelopen maand" now ends today, also when an earlier
+question in the conversation named another day. A comparison such as "slechter dan" is
+no longer read as a reference to that day. Read-only analysis change only.
+
+AI Quatt performance (23 December 2026; live on the Pi since that day): the AI
 service compares heat per kWh of electricity with other days at the same outside
 temperature. Read-only analysis change only.
 
