@@ -468,6 +468,16 @@ least 6 A, the recorded Tesla power was zero, and the grid meter showed at least
 periods become unknown. Single-phase charging and charging behind solar power on the
 same phase are not detected.
 
+### Quatt performance
+
+`quattPerformance` gives electricity, delivered heat, heat per kWh, outside temperature
+and whole-house gas per day and period, for heating questions and questions without a
+subject. A day is compared with the same Quatt's other days of the last 90 days in the
+same 3 degree band of outside temperature; a difference of 15% or more is reported.
+
+The Quatt calculates its own heat, so it is not a calibrated heat meter. Gas includes hot
+water. The gas boiler's flame signal is not available, so boiler support is never proven.
+
 ### Evidence day selection
 
 All other evidence uses one local day. The web page always requests
