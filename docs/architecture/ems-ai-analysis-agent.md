@@ -397,6 +397,19 @@ Observed phase mode may be derived from measured phase currents for correlation.
 When an explicit actuator/control event exists, its commanded and confirmed
 phase fields are the stronger explanation evidence.
 
+### Home battery evidence
+
+The agent reads the archived `battery_alphaess` observations. `batteryTelemetry5m`
+contains state of charge, signed AC power (positive when discharging) and a state;
+`batterySummary` contains the day range, DC counter deltas, health, temperatures and
+BMS warning and fault codes. Both are included for battery, EV and PV/flex questions
+and for questions without a specific subject.
+
+The battery stays `eligibleForHouseBalance=false`. `houseW` and `otherHouseWDerived`
+are therefore unchanged, and the model must say that they are distorted while the
+battery charges or discharges. No battery control, planner input or accounting is
+added.
+
 ### Evidence day selection
 
 One answer uses the evidence of one local day. The web page always requests

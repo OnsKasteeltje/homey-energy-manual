@@ -63,8 +63,22 @@ DAY_SCOPE_LIMITS = {
     "evControlEvents": 48,
     "quookerEvents": 36,
     "semanticEvents": 48,
+    "batteryTelemetry5m": 48,
     "flexContextWindow": 3,
 }
+BATTERY_METRICS = {
+    "soc_pct": "socPct",
+    "battery_ac_power_w": "acPowerW",
+    "battery_charge_total_kwh": "chargeTotalKWh",
+    "battery_discharge_total_kwh": "dischargeTotalKWh",
+    "nominal_capacity_kwh": "nominalCapacityKWh",
+    "soh_pct": "sohPct",
+    "battery_cell_temp_min_c": "cellTempMinC",
+    "battery_cell_temp_max_c": "cellTempMaxC",
+    "battery_bms_warning_mask": "bmsWarningMask",
+    "battery_bms_fault_mask": "bmsFaultMask",
+}
+BATTERY_IDLE_W = 50
 MODEL_INPUT_TARGET_TOKENS = 80000
 MODEL_INPUT_HARD_LIMIT_TOKENS = 100000
 MODEL_INPUT_ESTIMATE_BYTES_PER_TOKEN = 2.5
@@ -144,6 +158,8 @@ Use forecastVsActual15m to distinguish forecast error from planner/control execu
 For EV control questions, evControlEvents[].intentReason, realtimePhaseReason and realtimeCurrentReason are recorded Homey control reasons, not model inference. If a zero target/IDLE event has one of these reasons, use it before saying the underlying cause is unknown. Rolling available-power fields in the same event may support that reason but must not be invented when absent.
 For EV session/charging interpretation, physical connection and measured charging evidence outrank actuator/controller state. If evControlEvents[].chargeState is plugged_out, treat FAILED, PAUSE_CONFIRM_TIMEOUT, STABLE, transitionStage, transitionFailure and similar actuator/control events only as controller diagnostics; they are not evidence that a vehicle was connected, charging, paused, or in a charging session. A plugged_out event with targetW=0 or actuatorTargetA=0 must not be described as a missed or interrupted charging session unless separate authoritative evidence proves a connected vehicle and actual charging. Prefer explicit chargeState plus measured Easee power/energy over actuator status when the two can be confused.
 When an EV is charging below a deadline/current request, compare the control requestedA/actuatorTargetA with Easee requestedA, Easee offeredA, measured Easee phase currents and Equalizer/P1 phase currents from evControlEvents before diagnosing a control failure. Easee requestedA matching the EMS request while offeredA is lower proves that the reduction occurred downstream of the EMS/Homey target. If fresh Equalizer evidence is present, describe the pattern as consistent with Equalizer/load-balancing constraint; do not claim the Equalizer as the unique cause unless the evidence explicitly proves that attribution.
+The home battery is an AlphaESS VitaPower that regulates itself; the EMS only observes it and never commands it. batteryTelemetry5m holds single samples taken every five minutes: acPowerW is positive when discharging and negative when charging. batterySummary covers the whole selected day, also when the points are limited to a time window. chargedKWhDcCounter and dischargedKWhDcCounter are DC counters with 0.1 kWh steps: do not derive AC efficiency from them, and do not integrate the five-minute power samples into energy. bmsWarningMask and bmsFaultMask equal to 0 mean that no warning or fault was reported; report another value as an undecoded code. For a status question, give the time of the last sample.
+houseW and otherHouseWDerived in timeline5m are calculated from PV and grid power without the battery. While the battery charges, its charging power is wrongly included in them; while it discharges, they are too low. When batteryTelemetry5m shows CHARGING or DISCHARGING in that period, say that these two values are distorted, and never present the difference as measured use of an appliance. For missing PV surplus, a charging battery is a supported explanation, because it takes the surplus before the grid meter sees it. Simultaneous discharge and EV charging does not prove that the battery supplied the car.
 Use flexContextWindow for historical Heating/WW eligibility and priority, and quookerEvents for Quooker adapter/actuator/detector evidence.
 Use semanticEvents as durable historical state-change evidence. provenanceClass=USER_INTENT_COMMAND proves that a user-intent command was recorded, but not that a physical device action occurred. provenanceClass=OBSERVED_STATE proves an observed state transition but does not identify who or what caused it. provenanceClass=DERIVED_STATE is Pi-derived state, and provenanceClass=SHADOW_DECISION is never proof of a physical write. The semantic-event archive starts at semanticEventCoverage.commissionedAt; its initial baseline creates no synthetic event, so absence before commissioning or absence of an event at baseline is not proof that no earlier change occurred.
 For questions about the latest/current EV deadline command, currentDeadlineCommand is the authority for the last valid user-intent command currently accepted by the Pi. evControlEvents are executor/realtime control outputs and must never be relabelled as a user deadline command. semanticEvents provide historical before/after command changes and provenance, but currentDeadlineCommand is not delayed by the semantic-event archive cadence. For historical times or non-current days, do not project currentDeadlineCommand backwards.
@@ -1129,6 +1145,8 @@ def _detect_topics(text):
         topics.add("HEATING_WW")
     if "deadline" in value and "HEATING_WW" not in topics:
         topics.add("EV")
+    if re.search(r"\b(vitapower|alphaess|thuisaccu|thuisbatterij|accu|batterij)\b", value):
+        topics.add("BATTERY")
     if re.search(r"\b(quooker)\b", value):
         topics.add("QUOOKER")
     if re.search(r"\b(pv|flex|planner|forecast|export|teruglever[a-z-]*|overschot|zelfgebruik|tijdslot)\b", value):
@@ -1303,6 +1321,14 @@ def _budget_compact_evidence(evidence, limits):
         change_paths=(("washerActive",), ("dryerActive",)),
     ):
         changed.append("timeline5m")
+
+    if _budget_compact_field(
+        evidence,
+        "batteryTelemetry5m",
+        limits["evTelemetry5m"],
+        change_paths=(("state",),),
+    ):
+        changed.append("batteryTelemetry5m")
 
     if _budget_compact_field(
         evidence,
@@ -1649,6 +1675,90 @@ def _timeline(day):
             "exportW": round(export),
         })
     return out
+
+
+def _battery(day):
+    """Read observed AlphaESS data; never part of the house balance."""
+    start, end = _bounds(day)
+    unavailable = {"available": False, "reason": "NO_BATTERY_SAMPLES_THIS_DAY"}
+    if not os.path.exists(HISTORY_DB):
+        return [], unavailable
+    with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
+        db.execute("PRAGMA query_only=ON")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='measurements'"
+        ).fetchone():
+            return [], unavailable
+        rows = db.execute(
+            f"""
+            SELECT m.ts_utc,x.metric_key,m.value_real
+            FROM measurements m
+            JOIN devices d ON d.id=m.device_id
+            JOIN metrics x ON x.id=m.metric_id
+            WHERE d.device_key='battery_alphaess'
+              AND m.ts_utc>=? AND m.ts_utc<?
+              AND m.value_real IS NOT NULL
+              AND x.metric_key IN ({','.join('?' for _ in BATTERY_METRICS)})
+            ORDER BY m.ts_utc
+            """,
+            (_iso_z(start), _iso_z(end), *BATTERY_METRICS),
+        ).fetchall()
+
+    samples = defaultdict(dict)
+    for ts_text, metric_key, value in rows:
+        at = _parse_ts(ts_text)
+        if at is not None:
+            samples[at.astimezone(LOCAL_TZ)][BATTERY_METRICS[metric_key]] = value
+    if not samples:
+        return [], unavailable
+
+    points = []
+    for at, values in sorted(samples.items()):
+        power = values.get("acPowerW")
+        points.append({
+            "atLocal": at.isoformat(),
+            "socPct": values.get("socPct"),
+            "acPowerW": power,
+            "state": (
+                None if power is None
+                else "DISCHARGING" if power >= BATTERY_IDLE_W
+                else "CHARGING" if power <= -BATTERY_IDLE_W
+                else "IDLE"
+            ),
+        })
+
+    ordered = [samples[at] for at in sorted(samples)]
+
+    def series(key):
+        return [item[key] for item in ordered if item.get(key) is not None]
+
+    def counter(key):
+        values = series(key)
+        if len(values) < 2 or any(b < a for a, b in zip(values, values[1:])):
+            return None
+        return round(values[-1] - values[0], 1)
+
+    soc = series("socPct")
+    summary = {
+        "available": True,
+        "sampleCount": len(points),
+        "firstSampleLocal": points[0]["atLocal"],
+        "lastSampleLocal": points[-1]["atLocal"],
+        "socPct": {
+            "first": soc[0], "last": soc[-1], "min": min(soc), "max": max(soc),
+        } if soc else None,
+        "chargedKWhDcCounter": counter("chargeTotalKWh"),
+        "dischargedKWhDcCounter": counter("dischargeTotalKWh"),
+        "latest": {
+            key: (series(key) or [None])[-1]
+            for key in (
+                "nominalCapacityKWh", "sohPct", "cellTempMinC", "cellTempMaxC",
+                "bmsWarningMask", "bmsFaultMask",
+            )
+        },
+        "eligibleForHouseBalance": False,
+    }
+    return points, summary
 
 
 def _project_action(action):
@@ -2378,6 +2488,7 @@ def build_evidence(day, question="", conversation_context=None):
     _annotate_deadline_release(deadline_outcomes, ev_control_all)
     current_deadline_command = _current_deadline_command(day)
     timeline_all = _timeline(day)
+    battery_all, battery_summary = _battery(day)
 
     constrained_replay = None
     constrained_replay_relevant = (
@@ -2397,6 +2508,7 @@ def build_evidence(day, question="", conversation_context=None):
         "evControlEvents": len(ev_control_all),
         "quookerEvents": len(quooker_events_all),
         "semanticEvents": len(semantic_events_all),
+        "batteryTelemetry5m": len(battery_all),
         "constrainedReplayWindows": (
             len((constrained_replay or {}).get("selectedWindows") or [])
             if constrained_replay_relevant
@@ -2409,6 +2521,7 @@ def build_evidence(day, question="", conversation_context=None):
     ev_control = list(ev_control_all)
     quooker_events = list(quooker_events_all)
     semantic_events = list(semantic_events_all)
+    battery = list(battery_all)
     compacted_fields = []
     omitted_fields = []
 
@@ -2427,6 +2540,9 @@ def build_evidence(day, question="", conversation_context=None):
         )
         semantic_events = _select_points_near_anchors(
             semantic_events_all, selected_time_anchors
+        )
+        battery = _select_points_near_anchors(
+            battery_all, selected_time_anchors
         )
         mode = (
             "EXPLICIT_TIME_WINDOW"
@@ -2448,6 +2564,10 @@ def build_evidence(day, question="", conversation_context=None):
             deadline_outcomes = []
             ev_telemetry = []
             ev_control = []
+        if not {"BATTERY", "EV", "PV_FLEX"} & set(topics):
+            if battery_all:
+                omitted_fields.append("batteryTelemetry5m")
+            battery, battery_summary = [], None
         if "QUOOKER" not in topics:
             if quooker_events:
                 omitted_fields.append("quookerEvents")
@@ -2480,7 +2600,13 @@ def build_evidence(day, question="", conversation_context=None):
             "evControlEvents": len(ev_control),
             "quookerEvents": len(quooker_events),
             "semanticEvents": len(semantic_events),
+            "batteryTelemetry5m": len(battery),
         }
+        battery = _bounded_points(
+            battery,
+            DAY_SCOPE_LIMITS["batteryTelemetry5m"],
+            change_paths=(("state",),),
+        )
         timeline = _bounded_points(
             timeline,
             DAY_SCOPE_LIMITS["timeline5m"],
@@ -2567,6 +2693,7 @@ def build_evidence(day, question="", conversation_context=None):
             ("evControlEvents", ev_control),
             ("quookerEvents", quooker_events),
             ("semanticEvents", semantic_events),
+            ("batteryTelemetry5m", battery),
         ):
             if len(after) < relevant_counts[field]:
                 compacted_fields.append(field)
@@ -2596,6 +2723,7 @@ def build_evidence(day, question="", conversation_context=None):
         "evControlEvents": len(ev_control),
         "quookerEvents": len(quooker_events),
         "semanticEvents": len(semantic_events),
+        "batteryTelemetry5m": len(battery),
         "flexContextWindow": len(flex_context),
         "constrainedReplayWindows": len(
             (constrained_replay or {}).get("selectedWindows") or []
@@ -2630,6 +2758,7 @@ def build_evidence(day, question="", conversation_context=None):
                 "evControlEvents",
                 "quookerEvents",
                 "semanticEvents",
+                "batteryTelemetry5m",
             ]
             if selected_time_anchors
             else []
@@ -2649,6 +2778,7 @@ def build_evidence(day, question="", conversation_context=None):
             "evTelemetry": "Homey canonical state push -> ems-history.sqlite",
             "evControlEvents": "Homey observability LAN push -> ems-history.sqlite",
             "quookerEvents": "Homey Quooker observability LAN push -> ems-history.sqlite",
+            "battery": "read-only AlphaESS Modbus observation -> ems-history.sqlite; not part of the house balance",
             "deadlineOutcomes": "derived from semantic_events deadline command and status changes",
             "semanticEvents": "Pi-local semantic observer -> ems-history.sqlite semantic_events",
             "currentDeadlineCommand": "Pi canonical runtime /home/jeroen/ems/data/tesla-deadline-command.json",
@@ -2667,6 +2797,8 @@ def build_evidence(day, question="", conversation_context=None):
         "evControlEvents": ev_control,
         "quookerEvents": quooker_events,
         "semanticEvents": semantic_events,
+        "batteryTelemetry5m": battery,
+        "batterySummary": battery_summary,
         "semanticEventCoverage": semantic_event_coverage,
         "deadlineOutcomes": deadline_outcomes,
         "currentDeadlineCommand": current_deadline_command,
@@ -2938,6 +3070,7 @@ def _evidence_summary(evidence):
         "evControlEvents": len(evidence["evControlEvents"]),
         "quookerEvents": len(evidence["quookerEvents"]),
         "semanticEvents": len(evidence["semanticEvents"]),
+        "batteryPoints": len(evidence.get("batteryTelemetry5m") or []),
         "constrainedReplayWindows": len(
             (evidence.get("constrainedReplay") or {}).get("selectedWindows") or []
         ),
