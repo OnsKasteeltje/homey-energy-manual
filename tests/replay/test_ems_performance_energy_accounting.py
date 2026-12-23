@@ -45,7 +45,7 @@ DEVICES = (
 )
 
 
-def fixture(path):
+def fixture(path, first=START):
     con = sqlite3.connect(path)
     con.executescript("""
         CREATE TABLE devices(id INTEGER PRIMARY KEY, device_key TEXT);
@@ -64,7 +64,7 @@ def fixture(path):
     for did, key in enumerate(DEVICES, 1):
         con.execute("INSERT INTO devices VALUES (?,?)", (did, key))
     for i in range(288):
-        start = START + timedelta(minutes=5 * i)
+        start = first + timedelta(minutes=5 * i)
         end = start + timedelta(minutes=5)
         start_s = start.isoformat().replace("+00:00", "Z")
         end_s = end.isoformat().replace("+00:00", "Z")
@@ -142,6 +142,42 @@ class EmsPerformanceEnergyAccountingTest(unittest.TestCase):
             self.assertFalse(
                 report["evEnergyAccounting"]["derivedSourceAllocation"]["measuredDirectly"]
             )
+
+    def test_frozen_homey_pv_is_ignored_after_the_cutover(self):
+        day = date(2026, 12, 23)
+        start = ems.bounds(day)[0]
+        now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            db, planner = Path(tmp) / "ems-history.sqlite", Path(tmp) / "none.sqlite"
+            fixture(db, start)
+            with sqlite3.connect(db) as con:
+                # Frozen inverter value, and 02:00-03:00 a Tesla load on grid power.
+                con.execute("UPDATE measurements SET value_real=643 WHERE device_id=3")
+                night = [(start + timedelta(minutes=m)).isoformat().replace("+00:00", "Z")
+                         for m in (120, 175)]
+                con.execute("UPDATE measurements SET value_real=2000 WHERE device_id=5"
+                            " AND ts_utc BETWEEN ? AND ?", night)
+                con.execute("UPDATE measurements SET value_real=1700 WHERE device_id=1"
+                            " AND ts_utc BETWEEN ? AND ?", night)
+            report = ems.build_report(day, db, planner, now_utc=now)
+            self.assertAlmostEqual(report["sampledPowerMetrics"]["pv_kwh"], 19.488, places=2)
+            # 300 W came from the battery, not from solar power.
+            self.assertEqual(report["metrics"]["ev_pv_allocated_kwh"], 0)
+            self.assertEqual(report["metrics"]["ev_grid_allocated_kwh"], 2)
+            self.assertIsNone(report["powerSampleQuality"]["impossibleExportIntervals"])
+            self.assertTrue(report["pvPower"]["sufficient"])
+
+            with sqlite3.connect(db) as con:
+                con.execute("UPDATE house_energy_intervals SET pv_total_kwh=NULL"
+                            " WHERE rowid<=30")
+            report = ems.build_report(day, db, planner, now_utc=now)
+            for key in ems.PV_DEPENDENT_TOTALS:
+                self.assertIsNone(report["metrics"][key], key)
+            self.assertEqual(report["metrics"]["tesla_kwh"], 2)
+            self.assertEqual(report["metrics"]["grid_import_kwh"], 13.252)
+            self.assertIsNone(report["benchmark"]["upperBoundGapKWh"])
+            self.assertEqual(report["verdict"], "INSUFFICIENT_DATA")
+            self.assertEqual(report["quality"]["status"], "GOOD")
 
     def test_incomplete_paired_history_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

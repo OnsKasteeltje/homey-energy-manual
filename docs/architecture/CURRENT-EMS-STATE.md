@@ -1576,15 +1576,22 @@ constraint. This is analysis-only normalization; the canonical EV deadline
 state machine, planner constraint logic, Homey executor and physical control
 paths are unchanged.
 
-AI battery own use (23 December 2026; source change, Pi deployment pending): the AI
+AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
-AI solar power source (23 December 2026; source change, Pi deployment pending): the
+Day performance solar source (23 December 2026; source change, Pi deployment
+pending): from 25 October 2026 `ems-performance` takes solar power from
+`house_energy_intervals` instead of the frozen Homey values. Solar, house and flex
+allocation values, the benchmark and the verdict are empty when solar power is known
+for less than 95% of the measured time. That includes most days between 3 November
+and 21 December 2026, when SolarEdge data was missing.
+
+AI solar power source (23 December 2026; live on the Pi since that day): the
 AI service uses `house_energy_intervals` for solar power from 25 October 2026 and no
 longer the frozen GoodWe power from Homey. Before this change its solar power and
-calculated house load were too high, also at night. `ems-performance` and the replay
-still read the raw power; that is unchanged here.
+calculated house load were too high, also at night. The constrained
+replay still stores the raw power as context; its export results do not depend on it.
 
 AI energy over several days (23 December 2026; live on the Pi since that day): the AI service adds `energyPeriods` with weekly and monthly battery,
 Tesla and grid energy from cumulative meters. Read-only analysis change only.
