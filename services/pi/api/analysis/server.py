@@ -196,6 +196,7 @@ energyPeriods answers questions about a week, a month or several days with diffe
 For the highest consumer or a breakdown of use, use consumerOverview: day is dateLocal, the other periods are the same as in energyPeriods. Give the ranking in order with kWh and the dates. TESLA comes from the charger meter; QUATT and ELECTRIC_BOILER from their measured power; BATTERY_OWN_USE from the battery meters. ALWAYS_ON_LOAD is an estimate: the use at night between 01:00 and 05:00 that no measured device explains, extended to the whole period. It is not one appliance. OTHER is the estimated remainder, such as cooking, washing and the Quooker. Name the largest measured device as the highest consumer, and mention a larger ALWAYS_ON_LOAD or OTHER separately as a group. List what is in unknown, and do not calculate it yourself; OTHER is unknown when solar power is not known for every day. incompleteDays gives the number of days with too few measurements, so the value is too low.
 quattPerformance answers questions about the heat pump: electricity, delivered heat, heatPerKWh (heat per kWh of electricity, often called COP), outside temperature and gas, per day and for the same periods as energyPeriods, up to and including dateLocal. Lead with heatPerKWh and the assessment, then give electricity, heat and outside temperature. Always judge with deviationPct, which compares with this Quatt's own other days at the same outside temperature over the last 90 days; a low heatPerKWh on a cold day alone is normal. When deviationPct is null, say that there is too little use or reference data to judge. Name days with WORSE_THAN_NORMAL when a period is asked. The Quatt calculates its own heat, so describe differences between days as more reliable than the exact value. gasM3 is the whole house, including hot water. For how the Quatt and the gas boiler work together, use boiler: requestHours is about how long the Quatt asked for the boiler, which is strong evidence that it was used but not proof of a flame. heatKWhEstimate and sharePctEstimate are rough estimates: gas above hotWaterGasPerDayM3, the usual hot water use on days without a request, converted to heat. Always call them estimates. requestHours 0 means that the Quatt did the heating alone. null means that it is not known; then a higher gasM3 on cold days only suggests help from the boiler. Compare mild and cold days when the user asks how they work together. A coveragePct below 95 means that measurements are missing.
 consumerOverview.teslaDataGaps lists days on which the charger meter and the recorded Tesla power clearly differ. For a question about the Tesla on such a day, say that the recorded Tesla data is incomplete: teslaW, connected, charging and phase currents may show 0 while the car was charging, and other house load is then too high. Do not conclude from these values that the car did not charge. probableUnrecordedCharging lists periods on dateLocal in which the car was probably charging without charger data: EMS asked for at least 6 A and the grid meter showed at least 1000 W on every phase. For a time inside such a period, answer that the car was probably charging, give this evidence and the higher meter total, and never answer that it was not charging. Records with chargerDataUnreliable true come from such a period: null means unknown, and a chargeState, measured 0 W, transition failure or resume failure in evControlEvents is then based on missing charger data. The list can be incomplete; for another time on a day in teslaDataGaps, say that the recorded 0 W is not reliable.
+All times in the evidence are local clock times in the Netherlands, also in fields without Local in the name. The offset +01:00 or +02:00 is already included: read the clock time as written and never add or subtract hours.
 If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
 Do not issue commands, suggest bypassing safety gates, or claim that any device was changed.
 Prefer exact local timestamps and quantitative values.
@@ -1336,13 +1337,32 @@ def _model_context_block(conversation_context=None):
     )
 
 
+_UTC_TIME_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:00)")
+
+
+def _with_local_times(value):
+    """Copy evidence with every UTC time as local time.
+
+    The model must not convert times itself: it reported a deadline an hour early.
+    """
+    if isinstance(value, dict):
+        return {key: _with_local_times(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_with_local_times(item) for item in value]
+    if isinstance(value, str) and _UTC_TIME_RE.fullmatch(value):
+        at = _parse_ts(value)
+        return value if at is None else at.astimezone(LOCAL_TZ).isoformat()
+    return value
+
+
 def _model_input_text(question, evidence, conversation_context=None):
     return (
         _model_context_block(conversation_context)
         + "Vraag:\n"
         + question
         + "\n\nEMS evidence JSON:\n"
-        + json.dumps(evidence, ensure_ascii=False)
+        + json.dumps(_with_local_times(evidence), ensure_ascii=False)
     )
 
 

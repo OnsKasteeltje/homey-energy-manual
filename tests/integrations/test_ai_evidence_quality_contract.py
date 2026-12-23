@@ -638,6 +638,23 @@ def check_solar_outlook():
         assert ai._solar_outlook(today, now + timedelta(hours=3))["available"] is False
 
 
+def check_local_times():
+    """The model must see clock times, or it reports a deadline one hour early."""
+    ai = load_module()
+    evidence = {
+        "deadlineOutcomes": [{"deadlineAt": "2026-12-13T17:30:00Z"}],
+        "windows": [{"start": "2026-07-01T10:00:00.250000+00:00"}],
+        "atLocal": "2026-12-13T18:30:00+01:00", "date": "2026-12-13", "text": "om 17:30Z",
+    }
+    text = ai._model_input_text("Vraag", evidence)
+    sent = json.loads(text[text.index("{"):])
+    assert sent["deadlineOutcomes"][0]["deadlineAt"] == "2026-12-13T18:30:00+01:00"
+    assert sent["windows"][0]["start"] == "2026-07-01T12:00:00.250000+02:00"
+    assert {key: sent[key] for key in ("atLocal", "date", "text")} == {
+        key: evidence[key] for key in ("atLocal", "date", "text")}
+    assert evidence["deadlineOutcomes"][0]["deadlineAt"].endswith("Z")  # copy only
+
+
 def check_canonical_pv():
     """Frozen Homey GoodWe power must not appear as solar power or house load."""
     import sqlite3
@@ -741,6 +758,7 @@ def main():
     check_hidden_charging()
     check_quatt_performance()
     check_solar_outlook()
+    check_local_times()
     check_canonical_pv()
     check_energy_periods()
     check_ev_surplus_day()
