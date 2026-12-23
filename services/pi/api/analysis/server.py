@@ -82,6 +82,16 @@ BATTERY_IDLE_W = 50
 # Must match phasePolicy.start1p_W in the Status API.
 EV_SURPLUS_START_W = 1350
 EV_SURPLUS_MAX_ITEMS = 12
+PERIOD_DAYS = 31
+PERIOD_READING_MAX_AGE = timedelta(hours=1)
+# Cumulative meters only; power samples are never integrated here.
+PERIOD_COUNTERS = {
+    "batteryChargedKWh": ("battery_alphaess", "battery_charge_total_kwh"),
+    "batteryDischargedKWh": ("battery_alphaess", "battery_discharge_total_kwh"),
+    "teslaChargedKWh": ("tesla", "energy_delivered_kwh"),
+    "gridImportKWh": ("grid_p1", "energy_import_kwh"),
+    "gridExportKWh": ("grid_p1", "energy_export_kwh"),
+}
 MODEL_INPUT_TARGET_TOKENS = 80000
 MODEL_INPUT_HARD_LIMIT_TOKENS = 100000
 MODEL_INPUT_ESTIMATE_BYTES_PER_TOKEN = 2.5
@@ -152,7 +162,9 @@ Clearly distinguish:
 When analysing a power event, inspect all directly observed device-state fields in the relevant timeline5m interval. If washerActive, dryerActive or another directly observed device state is true, mention that state as a Feit when it is relevant to the question. Relevance is mandatory: do not mention unrelated device-state observations merely because they are present in the evidence. For subsystem-specific questions such as whether the Tesla charged, omit washer/dryer state unless it materially explains or constrains the Tesla event being asked about. Never equate an active device state with measured power attribution unless separate device-power evidence supports that attribution.
 When evidence is insufficient, say exactly what is missing.
 timeline5m and evTelemetry5m points cover the five minutes that start at atLocal. timeline5m power is the average over those minutes, so a stop inside them gives a value between the old and the new power; never report it as the power at that clock time. evTelemetry5m shows the last sample in those minutes. A difference with an exact evControlEvents timestamp inside the same five minutes is not a contradiction and must not be reported as one. Use evControlEvents for exact times.
-All evidence covers one local day, dateLocal. If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
+All evidence except energyPeriods covers one local day, dateLocal.
+energyPeriods answers questions about a week, a month or several days with differences of cumulative meters, up to and including dateLocal. "Afgelopen week" is last7Days, "deze week" is thisCalendarWeek, "vorige week" is previousCalendarWeek and "afgelopen maand" is last30Days; state the from and to dates that you used. For another period, add the matching rows in days. Never answer that only one day is available when energyPeriods holds the requested values, and lead with the requested number. A null value means that the meter reading is missing. When complete is false for a value, say from which date it was measured. For how much the battery used or supplied, give batteryDischargedKWh as supplied to the house side and batteryChargedKWh as taken in; mention in one short sentence that these are DC meters, so the AC energy in the house is slightly different. The difference between both contains losses and the change in state of charge, so do not call it the loss. energyPeriods has no meters for the Quatt, the boiler or other appliances: do not name a highest consumer over a period from it.
+If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
 Do not issue commands, suggest bypassing safety gates, or claim that any device was changed.
 Prefer exact local timestamps and quantitative values.
 An observed export window is not automatically an EMS fault; constraints may explain it.
@@ -1792,6 +1804,77 @@ def _ev_surplus_day(day, ev_telemetry):
     }
 
 
+def _energy_periods(day, now=None):
+    """Energy per day and per period from cumulative meters, ending on this day."""
+    days = [day - timedelta(days=back) for back in range(PERIOD_DAYS - 1, -1, -1)]
+    end = min(_bounds(day)[1], now or datetime.now(timezone.utc))
+    if not _has_measurements():
+        return {"available": False, "reason": "NO_MEASUREMENTS"}
+
+    readings = {}
+    with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
+        db.execute("PRAGMA query_only=ON")
+        edges = [_bounds(item)[0] for item in days] + [end]
+        for name, (device_key, metric_key) in PERIOD_COUNTERS.items():
+            ids = db.execute(
+                "SELECT d.id,x.id FROM devices d, metrics x"
+                " WHERE d.device_key=? AND x.metric_key=?",
+                (device_key, metric_key),
+            ).fetchone()
+            values = []
+            for edge in edges:
+                row = ids and db.execute(
+                    "SELECT value_real FROM measurements WHERE device_id=? AND metric_id=?"
+                    " AND ts_utc>? AND ts_utc<=? AND value_real IS NOT NULL"
+                    " ORDER BY ts_utc DESC LIMIT 1",
+                    (*ids, _iso_z(edge - PERIOD_READING_MAX_AGE), _iso_z(edge)),
+                ).fetchone()
+                values.append(row[0] if row else None)
+            readings[name] = values
+
+    def used(values):
+        """Meter difference; None when a reading is missing or the meter was reset."""
+        known = [value for value in values if value is not None]
+        if len(known) < 2 or any(b < a for a, b in zip(known, known[1:])):
+            return None
+        return round(known[-1] - known[0], 2)
+
+    def period(first, last=day):
+        lo, hi = days.index(first), days.index(last) + 1
+        result = {
+            "fromDate": first.isoformat(), "toDate": last.isoformat(), "values": {}}
+        for name, values in readings.items():
+            part = values[lo:hi + 1]
+            start = next((i for i, v in enumerate(part) if v is not None), None)
+            result["values"][name] = {
+                "kWh": used(part),
+                "complete": part[0] is not None and part[-1] is not None,
+                "measuredFromDate": (
+                    None if start is None or start + lo >= len(days)
+                    else days[lo + start].isoformat()),
+            }
+        return result
+
+    monday = day - timedelta(days=day.weekday())
+    return {
+        "available": any(v is not None for values in readings.values() for v in values),
+        "measuredUntilLocal": end.astimezone(LOCAL_TZ).isoformat(),
+        "last7Days": period(day - timedelta(days=6)),
+        "thisCalendarWeek": period(monday),
+        "previousCalendarWeek": period(
+            monday - timedelta(days=7), monday - timedelta(days=1)),
+        "last30Days": period(day - timedelta(days=29)),
+        "days": [{
+            "date": item.isoformat(),
+            **{
+                name: (
+                    None if None in values[i:i + 2] else used(values[i:i + 2]))
+                for name, values in readings.items()
+            },
+        } for i, item in enumerate(days)],
+    }
+
+
 def _battery(day):
     """Read observed AlphaESS data; never part of the house balance."""
     start, end = _bounds(day)
@@ -2893,6 +2976,7 @@ def build_evidence(day, question="", conversation_context=None):
             "evControlEvents": "Homey observability LAN push -> ems-history.sqlite",
             "quookerEvents": "Homey Quooker observability LAN push -> ems-history.sqlite",
             "battery": "read-only AlphaESS Modbus observation -> ems-history.sqlite; not part of the house balance",
+            "energyPeriods": "differences of cumulative AlphaESS DC, Easee and P1 meters",
             "evSurplusDay": "derived from P1 and Tesla power plus the recorded connection state",
             "deadlineOutcomes": "derived from semantic_events deadline command and status changes",
             "semanticEvents": "Pi-local semantic observer -> ems-history.sqlite semantic_events",
@@ -2915,6 +2999,7 @@ def build_evidence(day, question="", conversation_context=None):
         "batteryTelemetry5m": battery,
         "batterySummary": battery_summary,
         "evSurplusDay": ev_surplus_day,
+        "energyPeriods": _energy_periods(day),
         "semanticEventCoverage": semantic_event_coverage,
         "deadlineOutcomes": deadline_outcomes,
         "currentDeadlineCommand": current_deadline_command,
