@@ -26,6 +26,9 @@ MIN_A = 6
 MAX_A = 16
 MAX_INTEGRATION_GAP_S = 420
 MIN_CHARGE_POWER_W = 100
+# Charging needs time to start and can run just below nominal power. Without a
+# margin, deadlines were missed by a few minutes of charging.
+LATEST_START_MARGIN_S = 15 * 60
 
 
 def load(path, default=None):
@@ -206,7 +209,7 @@ def build(command, energy_state, previous, now_utc=None):
         out["status"] = "FAIL_CLOSED"
         return out
 
-    latest = deadline.timestamp() - hours_needed * 3600
+    latest = deadline.timestamp() - hours_needed * 3600 - LATEST_START_MARGIN_S
     out["latestStartAt"] = datetime.fromtimestamp(latest, timezone.utc).isoformat().replace("+00:00", "Z")
 
     if remaining <= 1e-9:

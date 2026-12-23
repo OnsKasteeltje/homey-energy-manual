@@ -110,6 +110,23 @@ class TestEvDeadlineShadowState(unittest.TestCase):
         self.assertEqual(out["deliveredKWh"], 1.25)
         self.assertIn("METER_RESET_SUSPECTED_IGNORED_FOR_REALTIME_PROGRESS", out["diagnostics"])
 
+    def test_latest_start_keeps_a_fixed_margin_before_the_deadline(self):
+        # 7.2 kWh at 12 A (8.28 kW) needs 52m10s; the deadline is 05:00 UTC.
+        cmd = dict(CMD, goalKWh=7.2, maxA=12)
+        out = m.build(cmd, state("2026-09-20T00:00:00Z"), {}, NOW)
+        latest = m.parse_utc(out["latestStartAt"])
+        deadline = m.parse_utc(out["deadlineAt"])
+        self.assertAlmostEqual(
+            (deadline - latest).total_seconds(), 7.2 / 8.28 * 3600 + 15 * 60, delta=1
+        )
+        # The margin must not move the deadline itself or end the request early.
+        self.assertEqual(deadline, datetime(2026, 9, 20, 5, 0, tzinfo=timezone.utc))
+        inside_margin = datetime(2026, 9, 20, 4, 50, tzinfo=timezone.utc)
+        self.assertEqual(
+            m.build(cmd, state("2026-09-20T04:50:00Z"), out, inside_margin)["status"],
+            "TRACKING",
+        )
+
     def test_inactive_command_never_captures_baseline(self):
         cmd = dict(CMD, active=False)
         out = m.build(cmd, state("2026-09-20T00:00:00Z", meter=100.0), {}, NOW)
