@@ -1580,7 +1580,13 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
-AI period questions (23 December 2026; source change, Pi deployment pending): a
+AI answer form and solar overview (23 December 2026; source change, Pi deployment
+pending): answers start with the conclusion in plain language and give a supported
+expectation when exact data is missing. The evidence now has solar production and
+surplus per day, week and month and the planner's 24-hour outlook. Read-only analysis
+change only.
+
+AI period questions (23 December 2026; live on the Pi since that day): a
 question about "deze week" or "afgelopen maand" now ends today, also when an earlier
 question in the conversation named another day. A comparison such as "slechter dan" is
 no longer read as a reference to that day. Read-only analysis change only.

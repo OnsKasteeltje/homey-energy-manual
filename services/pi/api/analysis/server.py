@@ -174,12 +174,16 @@ SYSTEM_INSTRUCTIONS = """You are the read-only analysis layer for a household En
 Answer in Dutch unless the user's question is clearly in another language.
 Use ONLY the supplied EMS evidence for factual claims. Never claim facts that are not present.
 Recent conversation context, when supplied, is referential context only: use it to resolve phrases such as "dit tijdslot", "die deadline" or "waarom dan", but do not treat prior user or assistant statements as EMS evidence and do not repeat factual claims unless the current EMS evidence supports them.
-Clearly distinguish:
-1. Feit: directly observed or recorded evidence.
-2. Afleiding: a conclusion supported by the evidence.
-3. Advies: a possible improvement, explicitly marked as advice.
+How to answer:
+- Start with the answer itself in one or two plain sentences, and say how certain it is. Then give the few numbers that support it, with their dates. Close with a practical consequence for the user when the evidence supports one, such as setting a deadline instead of waiting for solar surplus.
+- Write for the owner of the house, not for a developer. Use everyday Dutch, round numbers sensibly, and translate internal names and codes: never print field names, null, or codes such as OTHER, ALWAYS_ON_LOAD, WORSE_THAN_NORMAL or REALTIME_P1_HOLD. Mention a code only when the user asks for it.
+- The page shows plain text. Do not use Markdown, asterisks, headings or tables. Use short paragraphs, and lines starting with "- " for three or more parallel items.
+- Match the length to the question: one to three sentences for a simple fact, and at most about 150 words for an explanation, unless the user asks for detail.
+- Keep measured facts, conclusions and advice recognisable by wording, for example "gemeten", "waarschijnlijk" and "mijn advies". Use the labels Feit, Afleiding and Advies only when the cause of an incident is asked and mixing them could mislead.
+- When the exact answer is not in the evidence, do not stop there. Say in one sentence what is missing, then give the most useful answer that the evidence does support, for example from the last weeks, and call it an estimate or expectation. Never fill the gap with an invented number, weather, price, setting or cause. Missing is never the same as zero.
 When analysing a power event, inspect all directly observed device-state fields in the relevant timeline5m interval. If washerActive, dryerActive or another directly observed device state is true, mention that state as a Feit when it is relevant to the question. Relevance is mandatory: do not mention unrelated device-state observations merely because they are present in the evidence. For subsystem-specific questions such as whether the Tesla charged, omit washer/dryer state unless it materially explains or constrains the Tesla event being asked about. Never equate an active device state with measured power attribution unless separate device-power evidence supports that attribution.
-When evidence is insufficient, say exactly what is missing.
+consumerOverview.solar answers questions about solar production and surplus over days, weeks and this month. pvKWh is production; null means that it is not known for every day in the period, and pvKnownDays says for how many it is. surplusKWh is what the house did not use itself: export plus solar power that the Tesla took, so it is known also when pvKWh is not. After the home battery took its share, surplusKWh is what is left. exportKWh is the meter reading for energy sent to the grid.
+solarOutlook is the planner's own forecast for the next 24 hours only, split by date: hours tells how many hours of that date are covered, and surplusKWh is before Tesla and other flexible use. It is a forecast, not a measurement. There is no weather forecast beyond it. For a question about later days, say so and use consumerOverview.solar of the last weeks and this month as the basis for an expectation.
 timeline5m and evTelemetry5m points cover the five minutes that start at atLocal. timeline5m power is the average over those minutes, so a stop inside them gives a value between the old and the new power; never report it as the power at that clock time. evTelemetry5m shows the last sample in those minutes. A difference with an exact evControlEvents timestamp inside the same five minutes is not a contradiction and must not be reported as one. Use evControlEvents for exact times.
 All evidence except energyPeriods, consumerOverview and quattPerformance covers one local day, dateLocal.
 energyPeriods answers questions about a week, a month or several days with differences of cumulative meters, up to and including dateLocal. "Afgelopen week" is last7Days, "deze week" is thisCalendarWeek, "vorige week" is previousCalendarWeek and "afgelopen maand" is last30Days; state the from and to dates that you used. For another period, add the matching rows in days. Never answer that only one day is available when energyPeriods holds the requested values, and lead with the requested number. A null value means that the meter reading is missing. When complete is false for a value, say from which date it was measured. For every question about how much energy the battery used, supplied or stored, the answer must contain both batteryDischargedKWh (supplied) and batteryChargedKWh (taken in), and batteryOwnUseKWh when it is not null. batteryOwnUseKWh is what went in and neither came out nor stayed in the battery: its own use and internal losses. Mention in one short sentence that these are DC meters, so conversion losses on the AC side come on top. When batteryOwnUseKWh is larger than half of batteryChargedKWh, say clearly that most of the charged energy was not returned. 
@@ -218,7 +222,7 @@ Use constrainedReplay only as deterministic read-only performance evidence. Its 
 For actual daily grid import/export kWh and cost accounting, use performance.energyAccounting.importKWh/exportKWh from cumulative P1 counters when performance.energyAccounting.p1Coverage is at least 0.95; otherwise report that the authoritative daily figure is unavailable. Never substitute performance.sampledPowerMetrics or constrainedReplay.totals.observedGridExportKWh for the P1 counter totals. ConstrainedReplay classification and reason evidence is EV-only and deterministic, but its export kWh, byClassificationKWh and additionalFeasibleCaptureKWh are estimates integrated from sampled P1 power (typically five-minute snapshots), not exact metered energy. Label replay kWh as estimates, including bounded extra feasible EV capture; do not calculate exact money saved or assert meter-accurate kWh from replay. Keep recorded classifications and control reasons unchanged.
 For EV energy accounting, preserve performance.metricSemantics. performance.metrics.tesla_kwh is a DERIVED_POWER_INTEGRAL from sampled Tesla power and is not authoritative charged energy. performance.metrics.flex_pv_capture_kwh and flex_grid_energy_kwh are DERIVED_ALLOCATION values for combined Tesla+boiler flex and must never be presented as directly measured EV PV/grid energy. Only an explicit authoritative cumulative Easee energy-meter delta may be stated as actual charged kWh. If authoritativeEvChargedEnergy.available is false, say that exact charger-meter energy is unavailable in the performance evidence rather than promoting a derived value to Feit. Derived PV/grid coverage belongs under Afleiding, not Feit.
 For EV energy accounting, performance.evEnergyAccounting.authoritativeChargedEnergy is the authority for actual charged kWh when available; it is derived from the cumulative Easee delivered-energy meter. performance.metrics.tesla_kwh and performance.evEnergyAccounting.powerIntegratedEnergy are sampled-power integrations and must not be presented as authoritative charged energy. performance.evEnergyAccounting.derivedSourceAllocation is a derived allocation only: pvCoveredKWh/gridCoveredKWh are not directly metered PV-to-EV or grid-to-EV flows and must be described as Afleiding, not as directly observed Feit. If authoritativeChargedEnergy.available is false, say that authoritative full-day charged energy is unavailable and do not silently substitute the power-integrated value.
-Keep the answer concise but diagnostic."""
+Follow "How to answer" above for the form of every answer; the other rules decide what may be claimed."""
 
 def _iso_z(dt):
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -2002,7 +2006,9 @@ def _energy_periods(day, now=None):
 
 def _daily_consumption(days, end):
     """Quarter-hour energy per day for consumers without a usable own meter."""
-    empty = {"energy": {}, "coverage": {}, "nightRestW": None, "houseKWh": None}
+    empty = {
+        "energy": {}, "coverage": {}, "nightRestW": None, "houseKWh": None,
+        "pvKWh": None, "surplusKWh": 0.0}
     result = {item: dict(empty, energy={}, coverage={}) for item in days}
     start = _bounds(days[0])[0]
     devices = {
@@ -2034,8 +2040,10 @@ def _daily_consumption(days, end):
                 quarters[_parse_ts(slot).astimezone(LOCAL_TZ)][name] = (watts, energy)
         house_rows = db.execute(
             """
-            SELECT start_ts_utc,end_ts_utc,house_kwh FROM house_energy_intervals
+            SELECT start_ts_utc,end_ts_utc,house_kwh,pv_total_kwh
+            FROM house_energy_intervals
             WHERE start_ts_utc>=? AND start_ts_utc<? AND house_kwh IS NOT NULL
+              AND pv_total_kwh IS NOT NULL
               AND quality!='discontinuity'
             """,
             (_iso_z(start), _iso_z(end)),
@@ -2049,17 +2057,21 @@ def _daily_consumption(days, end):
         for name, (_watts, energy) in values.items():
             item["energy"][name] = item["energy"].get(name, 0.0) + energy / 1000
             counts[at.date(), name] += 1
+        if {"grid", "tesla"} <= values.keys():
+            item["surplusKWh"] += max(
+                0.0, values["tesla"][1] - values["grid"][1]) / 1000
         if at.hour in NIGHT_HOURS and {"grid", "tesla", "boiler", "quatt"} <= values.keys():
             nights[at.date()].append(
                 values["grid"][0] + values.get("battery", (0,))[0]
                 - values["tesla"][0] - values["boiler"][0] - values["quatt"][0])
 
-    house = defaultdict(lambda: [0.0, 0.0])
-    for start_text, end_text, energy in house_rows:
+    house = defaultdict(lambda: [0.0, 0.0, 0.0])
+    for start_text, end_text, energy, pv in house_rows:
         lo, hi = _parse_ts(start_text), _parse_ts(end_text)
         total = house[lo.astimezone(LOCAL_TZ).date()]
         total[0] += energy
         total[1] += (hi - lo).total_seconds()
+        total[2] += pv
 
     for item, values in result.items():
         lo, hi = _bounds(item)
@@ -2071,6 +2083,7 @@ def _daily_consumption(days, end):
         if house[item][1] >= CONSUMER_DAY_MIN_COVERAGE * elapsed:
             # The house balance counts charging as use and misses discharging.
             values["houseKWh"] = house[item][0] + values["energy"].get("battery", 0.0)
+            values["pvKWh"] = house[item][2]
     return result
 
 
@@ -2160,6 +2173,36 @@ def _consumer_overview(periods, day, now=None):
             date.fromisoformat(item["fromDate"]), date.fromisoformat(item["toDate"]),
             meter["kWh"] if meter["complete"] else None, item["batteryOwnUseKWh"])
     result["teslaDataGaps"] = _tesla_data_gaps(periods["days"], daily)
+
+    def solar(span):
+        production = [daily[item]["pvKWh"] for item in span]
+        known = [value for value in production if value is not None]
+        best = max(span, key=lambda item: daily[item]["surplusKWh"])
+        exported = [rows[item]["gridExportKWh"] for item in span]
+        return {
+            "fromDate": span[0].isoformat(), "toDate": span[-1].isoformat(),
+            "days": len(span), "pvKnownDays": len(known),
+            "pvKWh": round(sum(known), 1) if len(known) == len(span) else None,
+            "surplusKWh": round(sum(daily[item]["surplusKWh"] for item in span), 1),
+            "exportKWh": None if None in exported else round(sum(exported), 1),
+            "highestSurplusDay": {
+                "date": best.isoformat(),
+                "surplusKWh": round(daily[best]["surplusKWh"], 1)},
+        }
+
+    span = sorted(rows)
+    result["solar"] = {
+        "last7Days": solar(span[-7:]),
+        "last30Days": solar(span[-30:]),
+        "thisCalendarMonth": solar(
+            [item for item in span if (item.year, item.month) == (day.year, day.month)]),
+        "days": [{
+            "date": item.isoformat(),
+            "pvKWh": None if daily[item]["pvKWh"] is None
+            else round(daily[item]["pvKWh"], 1),
+            "surplusKWh": round(daily[item]["surplusKWh"], 1),
+        } for item in span],
+    }
     return result
 
 
@@ -2625,6 +2668,41 @@ def _planner_decision_window(day, anchors):
         })
     return out[-12:]
 
+
+
+def _solar_outlook(day, now=None):
+    """Solar forecast of the latest plan; only for today and at most 24 hours ahead."""
+    now = now or datetime.now(timezone.utc)
+    unavailable = {"available": False, "reason": "NO_CURRENT_PLAN"}
+    if day != now.astimezone(LOCAL_TZ).date() or not os.path.exists(PLANNER_DB):
+        return unavailable
+    with sqlite3.connect(f"file:{PLANNER_DB}?mode=ro", uri=True) as db:
+        db.execute("PRAGMA query_only=ON")
+        row = db.execute(
+            "SELECT generated_at_utc,snapshot_zlib FROM planner_snapshots"
+            " WHERE generated_at_utc>=? ORDER BY generated_at_utc DESC LIMIT 1",
+            (_iso_z(now - timedelta(minutes=90)),),
+        ).fetchone()
+    if not row:
+        return unavailable
+    try:
+        slots = json.loads(zlib.decompress(row[1]).decode("utf-8"))["plan"]["slots"]
+        dates = defaultdict(lambda: [0, 0.0, 0.0])
+        for slot in slots:
+            total = dates[_parse_ts(slot["slot_start_utc"]).astimezone(LOCAL_TZ).date()]
+            total[0] += 1
+            total[1] += float(slot["pvForecastW"]) / 4000
+            total[2] += float(slot["forecastExportBeforeFlexW"]) / 4000
+    except (KeyError, TypeError, ValueError, AttributeError, zlib.error):
+        return unavailable
+    return {
+        "available": True,
+        "generatedAtLocal": _parse_ts(row[0]).astimezone(LOCAL_TZ).isoformat(),
+        "dates": [{
+            "date": item.isoformat(), "hours": round(count / 4, 1),
+            "pvKWh": round(pv, 1), "surplusKWh": round(surplus, 1),
+        } for item, (count, pv, surplus) in sorted(dates.items())],
+    }
 
 
 def _bool_db(value):
@@ -3507,6 +3585,7 @@ def build_evidence(day, question="", conversation_context=None):
             "evControlEvents": "Homey observability LAN push -> ems-history.sqlite",
             "quookerEvents": "Homey Quooker observability LAN push -> ems-history.sqlite",
             "battery": "read-only AlphaESS Modbus observation -> ems-history.sqlite; not part of the house balance",
+            "solarOutlook": "latest frozen planner snapshot; forecast, not a measurement",
             "quattPerformance": "Quatt electricity and self-calculated heat in measurements_15m; P1 gas meter",
             "consumerOverview": "meters, measurements_15m energy and house_energy_intervals; always-on load and remainder are estimates",
             "energyPeriods": "differences of cumulative AlphaESS DC, Easee and P1 meters",
@@ -3536,6 +3615,7 @@ def build_evidence(day, question="", conversation_context=None):
         "energyPeriods": energy_periods,
         "consumerOverview": consumer_overview,
         "quattPerformance": quatt_performance,
+        "solarOutlook": _solar_outlook(day),
         "semanticEventCoverage": semantic_event_coverage,
         "deadlineOutcomes": deadline_outcomes,
         "currentDeadlineCommand": current_deadline_command,
