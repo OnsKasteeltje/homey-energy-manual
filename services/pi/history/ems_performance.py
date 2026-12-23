@@ -19,6 +19,7 @@ import math
 import sqlite3
 import sys
 import zlib
+from bisect import bisect_right
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -38,6 +39,16 @@ DEVICES = (
     "tesla",
     "boiler",
     "quatt_cic",
+)
+# From this local day the archived Homey PV power is not valid (frozen GoodWe values);
+# see SEMS_CUTOVER_UTC in build_house_energy_history.py.
+CANONICAL_PV_FROM = date(2026, 10, 25)
+PV_INTERVAL_MIN_COVERAGE = 0.8
+PV_DAY_MIN_COVERAGE = 0.95
+PV_DEPENDENT_TOTALS = (
+    "pv_kwh", "house_consumption_kwh", "direct_pv_self_use_kwh",
+    "ev_pv_allocated_kwh", "ev_grid_allocated_kwh",
+    "flex_pv_capture_kwh", "flex_grid_energy_kwh", "pre_flex_surplus_kwh",
 )
 
 
@@ -68,16 +79,20 @@ def iso_z(dt):
 
 def load_measurements(day, db_path=MEASUREMENTS_DB):
     start, end = bounds(day)
+    devices = (
+        DEVICES if day < CANONICAL_PV_FROM
+        else tuple(key for key in DEVICES if not key.startswith("pv_"))
+    )
     if not db_path.exists():
         raise RuntimeError(f"measurement DB missing: {db_path}")
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     con.execute("PRAGMA query_only=ON")
     try:
         ids = dict(con.execute(
-            "SELECT device_key,id FROM devices WHERE device_key IN (%s)" % ",".join("?" * len(DEVICES)),
-            DEVICES,
+            "SELECT device_key,id FROM devices WHERE device_key IN (%s)" % ",".join("?" * len(devices)),
+            devices,
         ).fetchall())
-        missing = [d for d in DEVICES if d not in ids]
+        missing = [d for d in devices if d not in ids]
         if missing:
             raise RuntimeError("missing devices: " + ", ".join(missing))
         metric = con.execute("SELECT id FROM metrics WHERE metric_key='electrical_power_w'").fetchone()
@@ -109,10 +124,63 @@ def load_measurements(day, db_path=MEASUREMENTS_DB):
 
     out = []
     for ts, values in by_ts.items():
-        if all(k in values for k in DEVICES):
+        if all(k in values for k in devices):
             out.append((datetime.fromisoformat(ts.replace("Z", "+00:00")), values))
     out.sort(key=lambda x: x[0])
     return out, quality
+
+
+def load_canonical_pv(day, rows, db_path=MEASUREMENTS_DB):
+    """Average canonical PV power per sample interval; None where it is unknown.
+
+    Returns None for days on which archived Homey power is still the source.
+    """
+    if day < CANONICAL_PV_FROM:
+        return None
+    start, end = bounds(day)
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con.execute("PRAGMA query_only=ON")
+    try:
+        table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='house_energy_intervals'"
+        ).fetchone()
+        stored = con.execute(
+            """SELECT start_ts_utc,end_ts_utc,pv_total_kwh
+               FROM house_energy_intervals
+               WHERE end_ts_utc>? AND start_ts_utc<?
+                 AND pv_total_kwh IS NOT NULL AND quality!='discontinuity'""",
+            (iso_z(start), iso_z(end)),
+        ).fetchall() if table else []
+    finally:
+        con.close()
+
+    known = []
+    for start_text, end_text, energy in stored:
+        lo = datetime.fromisoformat(start_text.replace("Z", "+00:00"))
+        hi = datetime.fromisoformat(end_text.replace("Z", "+00:00"))
+        if hi > lo:
+            known.append((lo, hi, float(energy) * 3600000 / (hi - lo).total_seconds()))
+    known.sort()
+    ends = sorted(item[1] for item in known)
+
+    result = []
+    for (lo, _), (hi, _) in zip(rows, rows[1:]):
+        seconds = joules = 0.0
+        for index in range(bisect_right(ends, lo), len(known)):
+            known_lo, known_hi, watts = known[index]
+            if known_lo >= hi:
+                break
+            overlap = (min(hi, known_hi) - max(lo, known_lo)).total_seconds()
+            if overlap > 0:
+                seconds += overlap
+                joules += watts * overlap
+        wanted = (hi - lo).total_seconds()
+        result.append(
+            joules / seconds
+            if wanted > 0 and seconds >= PV_INTERVAL_MIN_COVERAGE * wanted else None
+        )
+    return result
 
 
 def load_easee_meter_window(day, db_path=MEASUREMENTS_DB, now_utc=None):
@@ -380,8 +448,10 @@ def financial_accounting(day, energy_accounting, *, day_in_progress=False):
     })
     return result
 
-def integrate(rows):
+def integrate(rows, canonical_pv=None):
+    """Integrate sampled power; canonical_pv holds one value per sample interval."""
     totals = {
+        "pv_unknown_seconds": 0.0,
         "pv_kwh": 0.0,
         "grid_import_kwh": 0.0,
         "grid_export_kwh": 0.0,
@@ -415,7 +485,13 @@ def integrate(rows):
         integrated_s += dt
 
         grid = v["grid_p1"]
-        pv = max(0.0, v["pv_solaredge"] + v["pv_goodwe4200"] + v["pv_goodwe2000"])
+        if canonical_pv is None:
+            pv = max(0.0, v["pv_solaredge"] + v["pv_goodwe4200"] + v["pv_goodwe2000"])
+        else:
+            pv = canonical_pv[i]
+            if pv is None:
+                totals["pv_unknown_seconds"] += dt
+                pv = 0.0  # PV totals are discarded when too much is unknown
         tesla = max(0.0, v["tesla"])
         boiler = max(0.0, v["boiler"])
         quatt = max(0.0, v["quatt_cic"])
@@ -569,7 +645,12 @@ def build_report(
     if len(rows) < 2:
         raise RuntimeError(f"insufficient complete measurement samples for {day}")
 
-    totals, integrated_s, windows = integrate(rows)
+    canonical_pv = load_canonical_pv(day, rows, measurement_db)
+    totals, integrated_s, windows = integrate(rows, canonical_pv)
+    pv_coverage = (
+        1 - totals.pop("pv_unknown_seconds") / integrated_s if integrated_s else 0.0
+    )
+    pv_known = pv_coverage >= PV_DAY_MIN_COVERAGE
     minutes = integrated_s / 60
 
     start_utc, end_utc = bounds(day)
@@ -634,7 +715,7 @@ def build_report(
     surplus = totals["pre_flex_surplus_kwh"]
     upper = min(flex, surplus)
     upper_gap = max(0.0, upper - captured)
-    upper_score = captured / upper if upper > 0 else None
+    upper_score = captured / upper if pv_known and upper > 0 else None
     planner = load_planner_history(day, planner_db)
 
     # Planner-history availability is reported separately. V0.1 does not pretend
@@ -645,9 +726,16 @@ def build_report(
         and planner["snapshotCount"] >= 8
     )
 
-    power_sample_metrics = {k: round(v, 3) for k, v in totals.items()}
+    power_sample_metrics = {
+        k: None if k in PV_DEPENDENT_TOTALS and not pv_known else round(v, 3)
+        for k, v in totals.items()
+    }
+    if canonical_pv is not None:
+        # Quarter averages cannot be compared with momentary P1 power.
+        power_sample_metrics["pv_p1_impossible_export_kwh"] = None
+        power_sample_metrics["pv_p1_impossible_export_intervals"] = None
     power_sample_metrics["pv_self_consumption_rate"] = (
-        None if pv <= 0 else round(direct / pv, 4)
+        None if not pv_known or pv <= 0 else round(direct / pv, 4)
     )
     metrics = dict(power_sample_metrics)
     # Grid boundary is P1. PV and self-consumption are promoted only with
@@ -669,7 +757,9 @@ def build_report(
     else:
         metrics["direct_pv_self_use_kwh"] = None
         metrics["pv_self_consumption_rate"] = None
-    metrics["flex_pv_capture_rate_of_preflex_surplus"] = None if surplus <= 0 else round(captured / surplus, 4)
+    metrics["flex_pv_capture_rate_of_preflex_surplus"] = (
+        None if not pv_known or surplus <= 0 else round(captured / surplus, 4)
+    )
 
     ev_energy_accounting = {
         "authoritativeChargedEnergy": {
@@ -692,7 +782,7 @@ def build_report(
         "derivedSourceAllocation": {
             "pvCoveredKWh": metrics["ev_pv_allocated_kwh"],
             "gridCoveredKWh": metrics["ev_grid_allocated_kwh"],
-            "allocationBasisKWh": round(
+            "allocationBasisKWh": None if not pv_known else round(
                 metrics["ev_pv_allocated_kwh"] + metrics["ev_grid_allocated_kwh"], 3
             ),
             "method": "SIMULTANEOUS_POWER_ALLOCATION_EV_FIRST_V0.1",
@@ -707,9 +797,9 @@ def build_report(
 
     benchmark = {
         "mode": "SAME_FLEX_ENERGY_UNCONSTRAINED_UPPER_BOUND_V0.1",
-        "actualFlexPvCaptureKWh": round(captured, 3),
-        "upperBoundFlexPvCaptureKWh": round(upper, 3),
-        "upperBoundGapKWh": round(upper_gap, 3),
+        "actualFlexPvCaptureKWh": round(captured, 3) if pv_known else None,
+        "upperBoundFlexPvCaptureKWh": round(upper, 3) if pv_known else None,
+        "upperBoundGapKWh": round(upper_gap, 3) if pv_known else None,
         "upperBoundScore": None if upper_score is None else round(upper_score, 4),
         "constrainedOptimumAvailable": False,
         "constrainedOptimumStatus": (
@@ -763,13 +853,25 @@ def build_report(
             day, energy_accounting, day_in_progress=(day == today)
         ),
         "sampledPowerMetrics": power_sample_metrics,
+        "pvPower": {
+            "source": (
+                "HOMEY_INVERTER_POWER_SAMPLES" if canonical_pv is None
+                else "house_energy_intervals.pv_total_kwh"
+            ),
+            "coverage": round(pv_coverage, 4),
+            "sufficient": pv_known,
+        },
         "powerSampleQuality": {
             "status": (
-                "REVIEW_PV_P1_TIME_ALIGNMENT"
+                "NOT_EVALUATED_QUARTER_HOUR_PV" if canonical_pv is not None
+                else "REVIEW_PV_P1_TIME_ALIGNMENT"
                 if totals["pv_p1_impossible_export_intervals"] else "NO_IMPOSSIBLE_EXPORT_SAMPLES"
             ),
-            "impossibleExportIntervals": int(totals["pv_p1_impossible_export_intervals"]),
-            "impossibleExportEnergyKWh": round(totals["pv_p1_impossible_export_kwh"], 3),
+            "impossibleExportIntervals": (
+                None if canonical_pv is not None
+                else int(totals["pv_p1_impossible_export_intervals"])
+            ),
+            "impossibleExportEnergyKWh": power_sample_metrics["pv_p1_impossible_export_kwh"],
             "interpretation": (
                 "Samples where P1 export exceeds the sum of simultaneously archived "
                 "inverter powers. This is a source-consistency diagnostic, not "
@@ -830,7 +932,10 @@ def build_report(
         "benchmark": benchmark,
         "plannerHistory": planner,
         "surplusWindowsForReplay": windows,
-        "verdict": verdict(upper_score, upper_gap, quality),
+        "verdict": (
+            verdict(upper_score, upper_gap, quality) if pv_known
+            else "INSUFFICIENT_DATA"
+        ),
         "important": [
             "surplusWindowsForReplay are observations, not automatically missed EMS opportunities",
             "upperBoundScore is not the final constrained-theoretical-optimum score",

@@ -450,20 +450,6 @@ def check_canonical_pv():
     assert unknown["pvW"] is unknown["houseW"] is unknown["otherHouseWDerived"] is None
     assert unknown["gridW"] == 1000
 
-    raw = {
-        "metrics": {"pv_kwh": 9, "flex_pv_capture_kwh": 3, "grid_import_kwh": 5},
-        "sampledPowerMetrics": {"pv_kwh": 20, "tesla_kwh": 4},
-        "energyAccounting": {"available": True}, "benchmark": {"x": 1}, "verdict": "x",
-        "evEnergyAccounting": {"derivedSourceAllocation": {"pvCoveredKWh": 3}},
-    }
-    clean = ai._remove_raw_pv_metrics(raw, day)
-    assert clean["metrics"] == {
-        "pv_kwh": 9, "flex_pv_capture_kwh": None, "grid_import_kwh": 5}
-    assert clean["sampledPowerMetrics"] == {"pv_kwh": None, "tesla_kwh": 4}
-    assert clean["evEnergyAccounting"]["derivedSourceAllocation"]["available"] is False
-    assert "benchmark" not in clean and "verdict" not in clean
-    assert ai._remove_raw_pv_metrics(raw, date(2026, 10, 4)) is raw
-
 
 def check_question_day_selection():
     """A question about an earlier day must not be answered with today's evidence."""

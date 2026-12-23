@@ -89,16 +89,6 @@ EV_SURPLUS_MAX_ITEMS = 12
 # build_house_energy_history.py. Its derived PV energy is the only valid source.
 CANONICAL_PV_FROM = date(2026, 10, 25)
 CANONICAL_PV_MIN_COVERAGE = 0.8
-RAW_PV_ALLOCATION_METRICS = (
-    "ev_pv_allocated_kwh", "ev_grid_allocated_kwh", "flex_pv_capture_kwh",
-    "flex_grid_energy_kwh", "pre_flex_surplus_kwh",
-    "flex_pv_capture_rate_of_preflex_surplus",
-    "pv_p1_impossible_export_kwh", "pv_p1_impossible_export_intervals",
-)
-RAW_PV_TOTAL_METRICS = (
-    "pv_kwh", "house_consumption_kwh", "direct_pv_self_use_kwh",
-    "pv_self_consumption_rate",
-)
 PERIOD_DAYS = 31
 PERIOD_READING_MAX_AGE = timedelta(hours=1)
 # Cumulative meters only; power samples are never integrated here.
@@ -186,7 +176,7 @@ Do not issue commands, suggest bypassing safety gates, or claim that any device 
 Prefer exact local timestamps and quantitative values.
 An observed export window is not automatically an EMS fault; constraints may explain it.
 Use plannerDecisionWindow as historical intent evidence and never judge an earlier planner decision using a forecast generated later.
-From 25 October 2026 the GoodWe power that Homey reports is frozen, so pvW, houseW, otherHouseWDerived and pvActualAvgW come from the canonical energy history: SolarEdge counters plus complete SEMS+ quarters. They follow quarter averages, not momentary power. null means that PV is not known yet or was not measured, never 0 W: SEMS+ quarters arrive later, so the most recent minutes are often null. Then say that the solar power is not known for that time, use gridW and exportW for surplus, and do not calculate house consumption. Null performance values were removed because they depended on the frozen values; do not reconstruct them.
+From 25 October 2026 the GoodWe power that Homey reports is frozen, so pvW, houseW, otherHouseWDerived and pvActualAvgW come from the canonical energy history: SolarEdge counters plus complete SEMS+ quarters. They follow quarter averages, not momentary power. null means that PV is not known yet or was not measured, never 0 W: SEMS+ quarters arrive later, so the most recent minutes are often null. Then say that the solar power is not known for that time, use gridW and exportW for surplus, and do not calculate house consumption. Null solar, house or flex values in performance mean that solar power was not known for at least 95% of the measured time (see performance.pvPower); do not estimate them.
 Use forecastVsActual15m to distinguish forecast error from planner/control execution error when the evidence supports that distinction.
 For EV control questions, evControlEvents[].intentReason, realtimePhaseReason and realtimeCurrentReason are recorded Homey control reasons, not model inference. If a zero target/IDLE event has one of these reasons, use it before saying the underlying cause is unknown. Rolling available-power fields in the same event may support that reason but must not be invented when absent.
 For EV session/charging interpretation, physical connection and measured charging evidence outrank actuator/controller state. If evControlEvents[].chargeState is plugged_out, treat FAILED, PAUSE_CONFIRM_TIMEOUT, STABLE, transitionStage, transitionFailure and similar actuator/control events only as controller diagnostics; they are not evidence that a vehicle was connected, charging, paused, or in a charging session. A plugged_out event with targetW=0 or actuatorTargetA=0 must not be described as a missed or interrupted charging session unless separate authoritative evidence proves a connected vehicle and actual charging. Prefer explicit chargeState plus measured Easee power/energy over actuator status when the two can be confused.
@@ -1669,32 +1659,6 @@ def _canonical_pv_w(day, minutes):
     }
 
 
-def _remove_raw_pv_metrics(performance, day):
-    """Blank performance values that ems-performance derives from raw Homey PV power."""
-    if day < CANONICAL_PV_FROM:
-        return performance
-    result = dict(performance)
-    accounted = bool((result.get("energyAccounting") or {}).get("available"))
-    for section in ("metrics", "sampledPowerMetrics"):
-        if isinstance(result.get(section), dict):
-            blank = RAW_PV_ALLOCATION_METRICS
-            if section == "sampledPowerMetrics" or not accounted:
-                blank += RAW_PV_TOTAL_METRICS
-            result[section] = {
-                key: None if key in blank else value
-                for key, value in result[section].items()
-            }
-    if isinstance(result.get("evEnergyAccounting"), dict):
-        result["evEnergyAccounting"] = {
-            **result["evEnergyAccounting"],
-            "derivedSourceAllocation": {
-                "available": False, "reason": "HOMEY_GOODWE_POWER_FROZEN"},
-        }
-    for key in ("powerSampleQuality", "benchmark", "verdict"):
-        result.pop(key, None)
-    return result
-
-
 def _timeline(day):
     start, end = _bounds(day)
     canonical_pv = _canonical_pv_w(day, 5)
@@ -2792,7 +2756,7 @@ def _forecast_vs_actual_15m(day, anchors):
 
 def build_evidence(day, question="", conversation_context=None):
     conversation_context = conversation_context or []
-    performance = _remove_raw_pv_metrics(_load_performance(day), day)
+    performance = _load_performance(day)
     ev_control_all = _ev_control_events(day)
 
     explicit_anchors = _explicit_question_anchors(question, day)
