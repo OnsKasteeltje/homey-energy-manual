@@ -2116,3 +2116,10 @@ De bridge onthoudt het beëindigde requestId bij waargenomen loskoppeling.
 Loskoppelen en opnieuw aansluiten tussen twee metingen kan onopgemerkt blijven.
 Controleer na uitrol het feitelijke laadvermogen en de reset bij loskoppelen.
 Schakel de opdracht uit vóór terugzetten van de vorige bridge.
+
+### Nu Laden — Homey Core, 23 december 2026
+
+Bridge v1.6.1 controleert zowel tesla.chargeState uit EM2_State als
+evcharger_charging_state van Easee. Het extra veld connected bestaat in de
+Pi-publicatie en ontbreekt in de live Homey Core-state. Een expliciete false
+blijft de opdracht beëindigen. Een onbekende laadstatus geeft geen toestemming.
