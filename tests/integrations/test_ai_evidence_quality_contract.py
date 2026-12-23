@@ -268,8 +268,22 @@ def check_battery_evidence():
         assert summary["socPct"] == {"first": 40, "last": 39.5, "min": 39.5, "max": 41}
         assert summary["chargedKWhDcCounter"] == 0.1
         assert summary["latest"]["bmsFaultMask"] == 0
+        assert summary["lowSocCycling"]["detected"] is False
         assert summary["latest"]["sohPct"] is None
         assert [p["houseW"] for p in ai._timeline(day)] == house_before
+
+        # An almost empty battery that keeps switching direction.
+        other = day + timedelta(days=5)
+        for step in range(13):
+            collector.archive_snapshot(history, {
+                "sampledAtUtc": (
+                    ai._bounds(other)[0] + timedelta(minutes=1 + 5 * step)).isoformat(),
+                "quality": "OBSERVED_PI_POLL_TIME",
+                "measurements": {
+                    "socPct": 10.8, "inverterAcPowerW": -1600 if step % 2 else 800},
+            })
+        assert ai._battery(other)[1]["lowSocCycling"] == {
+            "detected": True, "switches": 12, "maxSocPct": 15}
 
         status = ai.build_evidence(day, "Hoe is de status van de VitaPower?")
         assert status["evidenceSelection"]["topics"] == ["BATTERY"]
@@ -350,7 +364,7 @@ def check_energy_periods():
             con.execute("INSERT INTO devices(id,device_key) VALUES(50,'battery_alphaess')")
             for ident, key in enumerate(
                 ("battery_charge_total_kwh", "battery_discharge_total_kwh",
-                 "energy_delivered_kwh"), 50):
+                 "energy_delivered_kwh", "soc_pct", "nominal_capacity_kwh"), 50):
                 con.execute("INSERT INTO metrics(id,metric_key) VALUES(?,?)", (ident, key))
 
             def add(at, device, metric, value):
@@ -365,8 +379,12 @@ def check_energy_periods():
                 if back <= 4:  # discharge meter available since 19 December
                     add(at, 50, 51, 100 - back)
                 add(at, 5, 52, 10 if back < 2 else 900)  # meter replaced
+                add(at, 50, 53, 20)
+                add(at, 50, 54, 8)
             add(now - timedelta(minutes=5), 50, 50, 201.5)
             add(now - timedelta(minutes=5), 50, 51, 100.1)
+            add(now - timedelta(minutes=5), 50, 53, 30)
+            add(now - timedelta(minutes=5), 50, 54, 8)
         result = ai._energy_periods(day, now)
 
     week = result["last7Days"]
@@ -377,6 +395,9 @@ def check_energy_periods():
         "kWh": 4.1, "complete": False, "measuredFromDate": "2026-12-19"}
     assert week["values"]["teslaChargedKWh"]["kWh"] is None
     assert week["values"]["gridImportKWh"]["kWh"] is None
+    assert week["batteryOwnUseKWh"] is None  # discharge meter started late
+    # This week: 5.5 in, 2.1 out and 0.8 kWh more stored.
+    assert result["thisCalendarWeek"]["batteryOwnUseKWh"] == 2.6
     last = result["previousCalendarWeek"]
     assert (last["fromDate"], last["toDate"]) == ("2026-12-14", "2026-12-20")
     assert last["values"]["batteryChargedKWh"]["kWh"] == 14

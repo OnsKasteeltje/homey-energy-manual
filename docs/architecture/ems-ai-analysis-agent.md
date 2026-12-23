@@ -433,6 +433,15 @@ The controller uses a two-minute average, so shorter peaks can be missing. The m
 must explain `REALTIME_P1_HOLD`, `HOLD_MODE` and `MODE_OFF` as results of the
 controller, not as causes or user settings.
 
+### Battery own use and mini-cycles
+
+Each period in `energyPeriods` contains `batteryOwnUseKWh`: charged minus discharged
+minus the change in stored energy, from DC meters and state of charge. It is null
+when a reading at the start or end is missing. `batterySummary.lowSocCycling` reports
+repeated switching between charging and discharging at 15% or less. On 3 December 2026
+the battery did this all day between 9.6% and 11.6%. The settings of the battery are
+not in the evidence.
+
 ### Energy over several days
 
 `energyPeriods` lets the agent answer questions about a week or a month. It contains

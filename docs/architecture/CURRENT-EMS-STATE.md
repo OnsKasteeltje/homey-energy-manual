@@ -1576,6 +1576,10 @@ constraint. This is analysis-only normalization; the canonical EV deadline
 state machine, planner constraint logic, Homey executor and physical control
 paths are unchanged.
 
+AI battery own use (23 December 2026; source change, Pi deployment pending): the AI
+service reports the battery's own use per period and repeated mini-cycles near the
+lower limit. Read-only analysis change; the battery keeps regulating itself.
+
 AI solar power source (23 December 2026; source change, Pi deployment pending): the
 AI service uses `house_energy_intervals` for solar power from 25 October 2026 and no
 longer the frozen GoodWe power from Homey. Before this change its solar power and
