@@ -79,6 +79,9 @@ BATTERY_METRICS = {
     "battery_bms_fault_mask": "bmsFaultMask",
 }
 BATTERY_IDLE_W = 50
+# Must match phasePolicy.start1p_W in the Status API.
+EV_SURPLUS_START_W = 1350
+EV_SURPLUS_MAX_ITEMS = 12
 MODEL_INPUT_TARGET_TOKENS = 80000
 MODEL_INPUT_HARD_LIMIT_TOKENS = 100000
 MODEL_INPUT_ESTIMATE_BYTES_PER_TOKEN = 2.5
@@ -171,6 +174,8 @@ Never backfill missing pre-commissioning flex or Quooker history by inference.
 For an in-progress day, PARTIAL_TODAY means the calendar day is not finished; never call data incomplete from full-day coverage alone. Use quality.coveragePctElapsed, quality.elapsedCoverageStatus and quality.dayProgressPct.
 Use deadlineExecution on evControlEvents and evTelemetry5m to decide whether a deadline drove charging at that moment. DEADLINE_DRIVEN is recorded proof that the deadline guard set the target. GUARD_NOT_APPLIED means only that the guard did not set the target; it does not by itself prove PV-opportunity charging or that no deadline existed. MIXED means the state changed within that five-minute point; inspect evControlEvents. UNKNOWN is missing evidence, never proof of absence.
 For why a deadline ended or stopped charging, use deadlineOutcomes: GOAL_REACHED, EXPIRED_WITH_SHORTFALL (state remainingKWhAtEnd), CANCELLED or REPLACED. It covers the whole selected day; check deadlineAt and endedAtLocal to match the request that the user means. remainingKWhAtEnd is integrated from sampled power, so describe a very small shortfall as practically reached. goalReachedLaterAtLocal means the energy goal was met only after the deadline had passed. No listed outcome means no recorded end that day, not that the deadline succeeded.
+REALTIME_P1_HOLD, HOLD_MODE and MODE_OFF are results of the surplus controller, not causes and not user settings. The controller itself chooses between off, one-phase and three-phase charging. HOLD_MODE means that this choice did not change, MODE_OFF means that the choice is off, so the current is 0 A, and REALTIME_P1_HOLD means that nothing changed in this cycle. Explain them in plain words and give the measured lack of surplus or the missing connection as the cause; never tell the user that a mode was switched off.
+evSurplusDay covers the whole selected day so far, also when other evidence is limited or sampled. surplusW is grid export plus the power that the Tesla already used, as five-minute averages; the controller decides on a two-minute average, so a peak shorter than five minutes can be missing. startThresholdW is the current start value and may have been different on earlier days. For why the Tesla did or did not charge on surplus today or on a day, answer for the whole day before describing one moment: how long the surplus reached startThresholdW, when, the peak, and whether the car was connected then. When minutesAtOrAboveStart is 0, say that no five-minute average reached the start value. When a window has connectedMinutes above 0 and little avgTeslaW, call it a possible missed opportunity and check evControlEvents for the recorded reason. Do not call a window missed while the car was not connected. If coveredMinutes is clearly less than the elapsed day, say that part of the day was not measured.
 When release.deadlineEndStoppedCharging is true, the end of that deadline is the direct cause of the stop. Say so first. Reasons recorded from release.atLocal onward, such as REALTIME_P1_HOLD, HOLD_MODE or MODE_OFF, only explain why charging did not continue on surplus power; never present them as the cause of the stop. When it is false, charging continued under another control after the deadline. When release is null, the transition was not recorded.
 In plannerDecisionWindow and flexContextWindow, treat deadline metadata as an active constraint only when deadlineSemantics.effective is true. When effective is null, the planner snapshot does not show whether a deadline existed. Old deadlineAt/remainingKWh values may remain visible for audit but are not active constraints when semantics say INACTIVE, EXPIRED_OR_STALE or INVALID_OR_STALE.
 Use constrainedReplay only as deterministic read-only performance evidence. Its classification fields are authoritative outputs of the replay engine for the modeled EV-only scope; never relabel UNAVOIDABLE_EXPORT, CONSTRAINT_DRIVEN_EXPORT, REAL_MISSED_OPPORTUNITY or INSUFFICIENT_EVIDENCE based on your own speculation. "UNAVOIDABLE_EXPORT" is explicitly EV-relative in V0.1.1, not proof that WW/Heating/appliances/battery could not have used the energy. When selectedWindows are present, explain the replay reason and bounded additionalFeasibleCaptureKWh; do not claim more counterfactual capture than the replay reports.
@@ -1677,18 +1682,124 @@ def _timeline(day):
     return out
 
 
+def _has_measurements():
+    if not os.path.exists(HISTORY_DB):
+        return False
+    with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
+        return db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='measurements'"
+        ).fetchone() is not None
+
+
+def _ev_surplus_day(day, ev_telemetry):
+    """Summarise when the surplus could start EV charging and if the car was there."""
+    start, end = _bounds(day)
+    unavailable = {"available": False, "reason": "NO_GRID_AND_TESLA_POWER_THIS_DAY"}
+    if not _has_measurements():
+        return unavailable
+    with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
+        db.execute("PRAGMA query_only=ON")
+        rows = db.execute(
+            """
+            SELECT m.ts_utc,d.device_key,m.value_real
+            FROM measurements m
+            JOIN devices d ON d.id=m.device_id
+            JOIN metrics x ON x.id=m.metric_id
+            WHERE m.ts_utc>=? AND m.ts_utc<?
+              AND d.device_key IN ('grid_p1','tesla')
+              AND x.metric_key='electrical_power_w'
+              AND m.value_real IS NOT NULL
+            """,
+            (_iso_z(start), _iso_z(end)),
+        ).fetchall()
+
+    # UTC buckets keep the 5-minute steps correct when the clock changes.
+    step = timedelta(minutes=5)
+    buckets = defaultdict(lambda: defaultdict(list))
+    for ts_text, device_key, value in rows:
+        at = _parse_ts(ts_text)
+        if at is not None:
+            at = at.astimezone(timezone.utc)
+            at = at.replace(minute=at.minute // 5 * 5, second=0, microsecond=0)
+            buckets[at][device_key].append(float(value))
+    connected_at = {
+        _parse_ts(item["atLocal"]).astimezone(timezone.utc): item["connected"]
+        for item in ev_telemetry
+    }
+
+    def local(at):
+        return at.astimezone(LOCAL_TZ).isoformat()
+
+    points = []
+    for at, values in sorted(buckets.items()):
+        if "grid_p1" in values and "tesla" in values:
+            grid = sum(values["grid_p1"]) / len(values["grid_p1"])
+            tesla = max(0.0, sum(values["tesla"]) / len(values["tesla"]))
+            points.append((at, max(0.0, tesla - grid), tesla, connected_at.get(at)))
+    if not points:
+        return unavailable
+
+    groups = []
+    for point in points:
+        if point[1] < EV_SURPLUS_START_W:
+            continue
+        if groups and point[0] - groups[-1][-1][0] == step:
+            groups[-1].append(point)
+        else:
+            groups.append([point])
+
+    def minutes(items, connected):
+        return 5 * sum(item[3] is connected for item in items)
+
+    # Keep the longest windows, but report them in time order.
+    kept = sorted(sorted(groups, key=len, reverse=True)[:EV_SURPLUS_MAX_ITEMS])
+    changes = []
+    for item in ev_telemetry:
+        if item["connected"] is not None and (
+            not changes or changes[-1]["connected"] != item["connected"]
+        ):
+            changes.append(
+                {"fromLocal": item["atLocal"], "connected": item["connected"]})
+    peak = max(points, key=lambda item: item[1])
+    above = [item for group in groups for item in group]
+    return {
+        "available": True,
+        "startThresholdW": EV_SURPLUS_START_W,
+        "firstLocal": local(points[0][0]),
+        "lastLocal": local(points[-1][0]),
+        "coveredMinutes": 5 * len(points),
+        "peak": {
+            "atLocal": local(peak[0]),
+            "surplusW": round(peak[1]),
+            "connected": peak[3],
+        },
+        "minutesAtOrAboveStart": 5 * len(above),
+        "connectedMinutes": minutes(above, True),
+        "notConnectedMinutes": minutes(above, False),
+        "connectionUnknownMinutes": minutes(above, None),
+        "windowCount": len(groups),
+        "windows": [{
+            "startLocal": local(group[0][0]),
+            "endLocal": local(group[-1][0] + step),
+            "avgSurplusW": round(sum(item[1] for item in group) / len(group)),
+            "maxSurplusW": round(max(item[1] for item in group)),
+            "avgTeslaW": round(sum(item[2] for item in group) / len(group)),
+            "connectedMinutes": minutes(group, True),
+            "notConnectedMinutes": minutes(group, False),
+        } for group in kept],
+        "connectionChangeCount": len(changes),
+        "connectionChanges": changes[:EV_SURPLUS_MAX_ITEMS],
+    }
+
+
 def _battery(day):
     """Read observed AlphaESS data; never part of the house balance."""
     start, end = _bounds(day)
     unavailable = {"available": False, "reason": "NO_BATTERY_SAMPLES_THIS_DAY"}
-    if not os.path.exists(HISTORY_DB):
+    if not _has_measurements():
         return [], unavailable
     with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
         db.execute("PRAGMA query_only=ON")
-        if not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='measurements'"
-        ).fetchone():
-            return [], unavailable
         rows = db.execute(
             f"""
             SELECT m.ts_utc,x.metric_key,m.value_real
@@ -2489,6 +2600,9 @@ def build_evidence(day, question="", conversation_context=None):
     current_deadline_command = _current_deadline_command(day)
     timeline_all = _timeline(day)
     battery_all, battery_summary = _battery(day)
+    ev_surplus_day = None
+    if not topics or {"EV", "PV_FLEX"} & set(topics):
+        ev_surplus_day = _ev_surplus_day(day, ev_telemetry_all)
 
     constrained_replay = None
     constrained_replay_relevant = (
@@ -2779,6 +2893,7 @@ def build_evidence(day, question="", conversation_context=None):
             "evControlEvents": "Homey observability LAN push -> ems-history.sqlite",
             "quookerEvents": "Homey Quooker observability LAN push -> ems-history.sqlite",
             "battery": "read-only AlphaESS Modbus observation -> ems-history.sqlite; not part of the house balance",
+            "evSurplusDay": "derived from P1 and Tesla power plus the recorded connection state",
             "deadlineOutcomes": "derived from semantic_events deadline command and status changes",
             "semanticEvents": "Pi-local semantic observer -> ems-history.sqlite semantic_events",
             "currentDeadlineCommand": "Pi canonical runtime /home/jeroen/ems/data/tesla-deadline-command.json",
@@ -2799,6 +2914,7 @@ def build_evidence(day, question="", conversation_context=None):
         "semanticEvents": semantic_events,
         "batteryTelemetry5m": battery,
         "batterySummary": battery_summary,
+        "evSurplusDay": ev_surplus_day,
         "semanticEventCoverage": semantic_event_coverage,
         "deadlineOutcomes": deadline_outcomes,
         "currentDeadlineCommand": current_deadline_command,

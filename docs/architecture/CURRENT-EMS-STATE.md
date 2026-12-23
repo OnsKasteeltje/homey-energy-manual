@@ -1576,14 +1576,19 @@ constraint. This is analysis-only normalization; the canonical EV deadline
 state machine, planner constraint logic, Homey executor and physical control
 paths are unchanged.
 
-EV deadline energy calibration (23 December 2026; source change, Pi deployment
-pending): new deadline commands use 0.66 instead of 0.62 kWh per SoC percent.
+AI day-wide surplus (23 December 2026; source change, Pi deployment pending): the
+AI service summarises for the whole day when the surplus reached the EV start value
+and whether the car was connected (`evSurplusDay`), and explains controller codes
+such as `MODE_OFF` as results. Read-only analysis change only.
+
+EV deadline energy calibration (23 December 2026; live on the Pi since that
+day): new deadline commands use 0.66 instead of 0.62 kWh per SoC percent.
 Progress is measured at the charger (AC), so the goal must include charging loss.
 Seven charging periods between 24 October and 13 December 2026, each at least 10
 percentage points, had a median of 0.649 kWh per percent, or 0.675 when energy
 metered after the last SoC entry is included. Existing commands keep their goal.
 
-AI battery evidence (23 December 2026; source change, Pi deployment pending): the
+AI battery evidence (23 December 2026; live on the Pi since that day): the
 AI service reads the archived AlphaESS observations as `batteryTelemetry5m` and
 `batterySummary`. This is explanation only. `eligibleForControl=false` and
 `eligibleForHouseBalance=false` stay in force: house consumption, performance,

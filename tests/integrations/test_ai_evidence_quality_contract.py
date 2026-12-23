@@ -275,9 +275,60 @@ def check_battery_evidence():
         # A time window limits the points, but the day summary stays complete.
         noon = ai.build_evidence(day, "Waarom laadt de Tesla niet om 12:00?")
         assert len(noon["batteryTelemetry5m"]) == 2
+        assert noon["evSurplusDay"] is not None and status["evSurplusDay"] is None
         assert noon["batterySummary"]["sampleCount"] == 3
         water = ai.build_evidence(day, "Hoe warm is het warm water?")
         assert water["batteryTelemetry5m"] == [] and water["batterySummary"] is None
+
+
+def check_ev_surplus_day():
+    """Day-wide surplus must match the controller formula and the connection state."""
+    import re
+    import sqlite3
+    from test_ai_v0_3_context_contract import create_history
+
+    ai = load_module()
+    status_api = (ROOT / "services/pi/api/status/server.py").read_text(encoding="utf-8")
+    assert int(re.search(r'"start1p_W": (\d+)', status_api)[1]) == ai.EV_SURPLUS_START_W
+
+    day = date(2026, 10, 25)  # 25-hour day: both 02:00 hours must stay separate.
+    start, _end = ai._bounds(day)
+
+    def telemetry(minute, connected):
+        at = (start + timedelta(minutes=minute)).astimezone(ai.LOCAL_TZ)
+        return {"atLocal": at.isoformat(), "connected": connected}
+
+    with tempfile.TemporaryDirectory() as temp:
+        history = Path(temp) / "history.sqlite"
+        create_history(history)
+        ai.HISTORY_DB = str(history)
+        assert ai._ev_surplus_day(day, [])["available"] is False
+
+        with sqlite3.connect(history) as con:
+            for minute, grid, tesla in (
+                (120, -2000, 0), (180, -2000, 0),  # 02:00 summer and winter time
+                (600, -1349, 0),                   # just below the start value
+                (720, -2000, 0), (725, -1600, 0),  # car absent, then present
+                (730, 500, 2000),                  # 1500 W surplus while charging
+                (900, 2400, 0),                    # import
+            ):
+                stamp = ai._iso_z(start + timedelta(minutes=minute))
+                for device, value in ((1, grid), (5, tesla)):
+                    con.execute(
+                        "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
+                        " VALUES(?,?,1,?)", (stamp, device, value))
+        result = ai._ev_surplus_day(
+            day, [telemetry(720, False), telemetry(725, True), telemetry(730, True)])
+
+    assert result["windowCount"] == 3 and result["coveredMinutes"] == 35
+    assert result["windows"][0]["startLocal"] == "2026-10-25T02:00:00+02:00"
+    assert result["windows"][1]["startLocal"] == "2026-10-25T02:00:00+01:00"
+    noon = result["windows"][2]
+    assert (noon["avgSurplusW"], noon["maxSurplusW"]) == (1700, 2000)
+    assert (noon["connectedMinutes"], noon["notConnectedMinutes"]) == (10, 5)
+    assert result["minutesAtOrAboveStart"] == 25
+    assert result["connectionUnknownMinutes"] == 10
+    assert [c["connected"] for c in result["connectionChanges"]] == [False, True]
 
 
 def check_question_day_selection():
@@ -321,6 +372,7 @@ def check_question_day_selection():
 def main():
     check_dense_history()
     check_question_day_selection()
+    check_ev_surplus_day()
     check_battery_evidence()
     check_deadline_execution_evidence()
     ai = load_module()
