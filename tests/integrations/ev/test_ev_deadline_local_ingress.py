@@ -47,11 +47,11 @@ class Validation(unittest.TestCase):
 
     def test_valid_intent(self):
         d = ingress.validate_intent(INTENT, NOW)
-        self.assertEqual((d["goalKWh"], d["maxA"]), (6.2, 10))
+        self.assertEqual((d["goalKWh"], d["maxA"]), (6.6, 10))
 
     def test_zero_soc(self):
         d = dict(INTENT, currentSoc=0)
-        self.assertEqual(ingress.validate_intent(d, NOW)["goalKWh"], 62.0)
+        self.assertEqual(ingress.validate_intent(d, NOW)["goalKWh"], 66.0)
 
     def test_cancel_without_soc_or_deadline(self):
         d = ingress.validate_intent({"active": False}, NOW)
@@ -79,8 +79,8 @@ class Validation(unittest.TestCase):
         cmd = ingress.build_command(ingress.validate_intent(INTENT, NOW),
                                     "2fbf070c-4a28-4505-a66d-6ee1a086386e", NOW)
         self.assertEqual(cmd["schema"], 2)
-        self.assertEqual(cmd["goalKWh"], 6.2)
-        self.assertEqual(cmd["calibrationKWhPerPercent"], 0.62)
+        self.assertEqual(cmd["goalKWh"], 6.6)
+        self.assertEqual(cmd["calibrationKWhPerPercent"], 0.66)
         self.assertEqual(cmd["source"], "website")
         self.assertEqual(cmd["maxA"], 10)
 

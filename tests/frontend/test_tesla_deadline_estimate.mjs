@@ -5,18 +5,18 @@ import {KWH_PER_SOC_PERCENT,estimateCharge,formatDuration,
 import {readFileSync} from "node:fs";
 
 const source=readFileSync(new URL("../../services/pi/api/status/tesla_command_ingest.py",import.meta.url),"utf8");
-assert.match(source,/KWH_PER_SOC_PERCENT\s*=\s*0\.62\b/);
-assert.equal(KWH_PER_SOC_PERCENT,0.62);
+assert.match(source,/KWH_PER_SOC_PERCENT\s*=\s*0\.66\b/);
+assert.equal(KWH_PER_SOC_PERCENT,0.66);
 
 const ex=estimateCharge(40,60,10);
-assert.equal(ex.kwh,12.4);
-assert.equal(ex.minutes,108);
-assert.equal(formatDuration(ex.minutes),"1 u 48 min");
+assert.equal(ex.kwh,13.2);
+assert.equal(ex.minutes,115);
+assert.equal(formatDuration(ex.minutes),"1 u 55 min");
 assert.equal(ex.assumedAmps,false);
-assert.equal(estimateCharge(40,60,6).minutes,180);
-assert.equal(estimateCharge(40,60,16).minutes,68);
+assert.equal(estimateCharge(40,60,6).minutes,192);
+assert.equal(estimateCharge(40,60,16).minutes,72);
 assert.equal(estimateCharge(40,60,NaN).amps,10);
-assert.equal(estimateCharge(0,100,10).kwh,62);
+assert.equal(estimateCharge(0,100,10).kwh,66);
 assert.equal(estimateCharge(40,60,NaN).assumedAmps,true);
 for(const args of [[40,40,10],[50,40,10],[99,100,10],[40,60,17],[40,60,5],[40,60,10.5],[NaN,60,10]]){
   assert.equal(estimateCharge(...args),null,JSON.stringify(args));
