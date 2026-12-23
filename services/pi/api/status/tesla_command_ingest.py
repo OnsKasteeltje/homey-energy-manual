@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 COMMAND = Path("/home/jeroen/ems/data/tesla-deadline-command.json")
 PIN_FILE = Path(os.environ.get("EMS_TESLA_CONTROL_PIN_FILE", "/etc/ems/tesla-control.pin"))
 DERIVE = "/home/jeroen/ems/repo/homey-energy-manual/services/pi/state/ev/deadline/build_deadline_state.py"
-KWH_PER_SOC_PERCENT = 0.62
+KWH_PER_SOC_PERCENT = 0.66
 MAX_BODY = 4096
 LOCAL_TZ = ZoneInfo("Europe/Amsterdam")
 DEADLINE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")

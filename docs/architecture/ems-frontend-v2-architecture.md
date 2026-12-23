@@ -318,7 +318,7 @@ support and any PWA secure-origin requirement must be checked explicitly.
 
 Invoer V2 displays an **indicative minimum charging duration** immediately
 after valid manually-entered current/target SOC values are available. The
-display uses the same 0.62 kWh/SOC-% command calibration as Pi and assumes a
+display uses the same 0.66 kWh/SOC-% command calibration as Pi and assumes a
 constant three-phase current (`3 × 230 V × maxA`). The entered `maxA`
 immediately updates the preview; if the current field is empty, **10 A is
 explicitly labelled a temporary preview assumption**, never silently

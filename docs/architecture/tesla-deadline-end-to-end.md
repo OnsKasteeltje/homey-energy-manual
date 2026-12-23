@@ -40,7 +40,7 @@ De broncode is `frontend/settings/control/tesla-deadline.js` (browser), `deploy/
 
 ## 2. Lokale commandbron (LIVE)
 
-De Pi valideert tijd, SoC, `maxA` en het berekende doel met kalibratie 0,62 kWh per SoC-procent. Hij genereert server-side `requestId` en schrijft de geaccepteerde opdracht atomair naar `/home/jeroen/ems/data/tesla-deadline-command.json`. Ongeldige opdrachten overschrijven nooit de vorige geldige command. De input-SoC is geen live Tesla-telemetrie.
+De Pi valideert tijd, SoC, `maxA` en het berekende doel met kalibratie 0,66 kWh per SoC-procent, gemeten aan de laderzijde (AC, inclusief laadverlies). Hij genereert server-side `requestId` en schrijft de geaccepteerde opdracht atomair naar `/home/jeroen/ems/data/tesla-deadline-command.json`. Ongeldige opdrachten overschrijven nooit de vorige geldige command. De input-SoC is geen live Tesla-telemetrie.
 
 `GET /web/commands/current` leest dezelfde Pi-runtimecommand als de afgeleide deadline-statebuilder. De bestaande `ems-ev-deadline-command.path` en `ems-ev-deadline-state.timer/.path/.service` verzorgen lokale triggers en herstel zonder GitHub-polling.
 

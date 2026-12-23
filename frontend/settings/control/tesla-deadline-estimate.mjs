@@ -1,6 +1,6 @@
 // Read-only UI guidance; never an EMS planner, telemetry source, or command writer.
-// Must match the Pi's 0.62 kWh/SOC-% calibration for newly submitted commands.
-export const KWH_PER_SOC_PERCENT=0.62;
+// Must match the Pi's 0.66 kWh/SOC-% calibration for newly submitted commands.
+export const KWH_PER_SOC_PERCENT=0.66;
 const VOLTS=230;
 const PHASES=3;
 const DEFAULT_PREVIEW_AMPS=10;
