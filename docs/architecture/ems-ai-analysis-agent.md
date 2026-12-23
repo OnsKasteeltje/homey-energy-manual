@@ -410,6 +410,18 @@ are therefore unchanged, and the model must say that they are distorted while th
 battery charges or discharges. No battery control, planner input or accounting is
 added.
 
+### Day-wide surplus for the EV
+
+`evSurplusDay` summarises the whole selected day for EV and PV/flex questions and for
+questions without a specific subject. Surplus is grid export plus the measured Tesla
+power, the same formula as the controller, in five-minute averages. It lists the
+windows at or above the one-phase start value, the peak, and whether the car was
+connected. The start value is a copy of `phasePolicy.start1p_W`; a test compares both.
+
+The controller uses a two-minute average, so shorter peaks can be missing. The model
+must explain `REALTIME_P1_HOLD`, `HOLD_MODE` and `MODE_OFF` as results of the
+controller, not as causes or user settings.
+
 ### Evidence day selection
 
 One answer uses the evidence of one local day. The web page always requests
