@@ -79,6 +79,9 @@ BATTERY_METRICS = {
     "battery_bms_fault_mask": "bmsFaultMask",
 }
 BATTERY_IDLE_W = 50
+# Repeated switching while the battery stays almost empty points to mini-cycles.
+BATTERY_CYCLING_MAX_SOC = 15
+BATTERY_CYCLING_MIN_SWITCHES = 12
 # Must match phasePolicy.start1p_W in the Status API.
 EV_SURPLUS_START_W = 1350
 EV_SURPLUS_MAX_ITEMS = 12
@@ -177,7 +180,7 @@ When analysing a power event, inspect all directly observed device-state fields 
 When evidence is insufficient, say exactly what is missing.
 timeline5m and evTelemetry5m points cover the five minutes that start at atLocal. timeline5m power is the average over those minutes, so a stop inside them gives a value between the old and the new power; never report it as the power at that clock time. evTelemetry5m shows the last sample in those minutes. A difference with an exact evControlEvents timestamp inside the same five minutes is not a contradiction and must not be reported as one. Use evControlEvents for exact times.
 All evidence except energyPeriods covers one local day, dateLocal.
-energyPeriods answers questions about a week, a month or several days with differences of cumulative meters, up to and including dateLocal. "Afgelopen week" is last7Days, "deze week" is thisCalendarWeek, "vorige week" is previousCalendarWeek and "afgelopen maand" is last30Days; state the from and to dates that you used. For another period, add the matching rows in days. Never answer that only one day is available when energyPeriods holds the requested values, and lead with the requested number. A null value means that the meter reading is missing. When complete is false for a value, say from which date it was measured. For how much the battery used or supplied, give batteryDischargedKWh as supplied to the house side and batteryChargedKWh as taken in; mention in one short sentence that these are DC meters, so the AC energy in the house is slightly different. The difference between both contains losses and the change in state of charge, so do not call it the loss. energyPeriods has no meters for the Quatt, the boiler or other appliances: do not name a highest consumer over a period from it.
+energyPeriods answers questions about a week, a month or several days with differences of cumulative meters, up to and including dateLocal. "Afgelopen week" is last7Days, "deze week" is thisCalendarWeek, "vorige week" is previousCalendarWeek and "afgelopen maand" is last30Days; state the from and to dates that you used. For another period, add the matching rows in days. Never answer that only one day is available when energyPeriods holds the requested values, and lead with the requested number. A null value means that the meter reading is missing. When complete is false for a value, say from which date it was measured. For every question about how much energy the battery used, supplied or stored, the answer must contain both batteryDischargedKWh (supplied) and batteryChargedKWh (taken in), and batteryOwnUseKWh when it is not null. batteryOwnUseKWh is what went in and neither came out nor stayed in the battery: its own use and internal losses. Mention in one short sentence that these are DC meters, so conversion losses on the AC side come on top. When batteryOwnUseKWh is larger than half of batteryChargedKWh, say clearly that most of the charged energy was not returned. energyPeriods has no meters for the Quatt, the boiler or other appliances: do not name a highest consumer over a period from it.
 If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
 Do not issue commands, suggest bypassing safety gates, or claim that any device was changed.
 Prefer exact local timestamps and quantitative values.
@@ -189,6 +192,7 @@ For EV control questions, evControlEvents[].intentReason, realtimePhaseReason an
 For EV session/charging interpretation, physical connection and measured charging evidence outrank actuator/controller state. If evControlEvents[].chargeState is plugged_out, treat FAILED, PAUSE_CONFIRM_TIMEOUT, STABLE, transitionStage, transitionFailure and similar actuator/control events only as controller diagnostics; they are not evidence that a vehicle was connected, charging, paused, or in a charging session. A plugged_out event with targetW=0 or actuatorTargetA=0 must not be described as a missed or interrupted charging session unless separate authoritative evidence proves a connected vehicle and actual charging. Prefer explicit chargeState plus measured Easee power/energy over actuator status when the two can be confused.
 When an EV is charging below a deadline/current request, compare the control requestedA/actuatorTargetA with Easee requestedA, Easee offeredA, measured Easee phase currents and Equalizer/P1 phase currents from evControlEvents before diagnosing a control failure. Easee requestedA matching the EMS request while offeredA is lower proves that the reduction occurred downstream of the EMS/Homey target. If fresh Equalizer evidence is present, describe the pattern as consistent with Equalizer/load-balancing constraint; do not claim the Equalizer as the unique cause unless the evidence explicitly proves that attribution.
 The home battery is an AlphaESS VitaPower that regulates itself; the EMS only observes it and never commands it. batteryTelemetry5m holds single samples taken every five minutes: acPowerW is positive when discharging and negative when charging. batterySummary covers the whole selected day, also when the points are limited to a time window. chargedKWhDcCounter and dischargedKWhDcCounter are DC counters with 0.1 kWh steps: do not derive AC efficiency from them, and do not integrate the five-minute power samples into energy. bmsWarningMask and bmsFaultMask equal to 0 mean that no warning or fault was reported; report another value as an undecoded code. For a status question, give the time of the last sample.
+batterySummary.lowSocCycling counts how often the battery switched between charging and discharging on this day while its state of charge was at most maxSocPct. When detected is true, report it for a battery question as repeated mini-cycles near the lower limit, which cost conversion losses; a possible cause is a backup-power reserve next to the discharge limit, but the evidence does not contain those settings. The samples are five minutes apart, so the real number of switches can be higher.
 houseW and otherHouseWDerived in timeline5m are calculated from PV and grid power without the battery. While the battery charges, its charging power is wrongly included in them; while it discharges, they are too low. When batteryTelemetry5m shows CHARGING or DISCHARGING in that period, say that these two values are distorted, and never present the difference as measured use of an appliance. For missing PV surplus, a charging battery is a supported explanation, because it takes the surplus before the grid meter sees it. Simultaneous discharge and EV charging does not prove that the battery supplied the car.
 Use flexContextWindow for historical Heating/WW eligibility and priority, and quookerEvents for Quooker adapter/actuator/detector evidence.
 Use semanticEvents as durable historical state-change evidence. provenanceClass=USER_INTENT_COMMAND proves that a user-intent command was recorded, but not that a physical device action occurred. provenanceClass=OBSERVED_STATE proves an observed state transition but does not identify who or what caused it. provenanceClass=DERIVED_STATE is Pi-derived state, and provenanceClass=SHADOW_DECISION is never proof of a physical write. The semantic-event archive starts at semanticEventCoverage.commissionedAt; its initial baseline creates no synthetic event, so absence before commissioning or absence of an event at baseline is not proof that no earlier change occurred.
@@ -1910,7 +1914,12 @@ def _energy_periods(day, now=None):
     with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
         db.execute("PRAGMA query_only=ON")
         edges = [_bounds(item)[0] for item in days] + [end]
-        for name, (device_key, metric_key) in PERIOD_COUNTERS.items():
+        sources = {
+            **PERIOD_COUNTERS,
+            "soc": ("battery_alphaess", "soc_pct"),
+            "capacity": ("battery_alphaess", "nominal_capacity_kwh"),
+        }
+        for name, (device_key, metric_key) in sources.items():
             ids = db.execute(
                 "SELECT d.id,x.id FROM devices d, metrics x"
                 " WHERE d.device_key=? AND x.metric_key=?",
@@ -1927,6 +1936,23 @@ def _energy_periods(day, now=None):
                 values.append(row[0] if row else None)
             readings[name] = values
 
+    soc, capacity = readings.pop("soc"), readings.pop("capacity")
+
+    def own_use(lo, hi):
+        """Charged minus discharged minus the change in stored energy."""
+        charged = readings["batteryChargedKWh"][lo:hi + 1]
+        discharged = readings["batteryDischargedKWh"][lo:hi + 1]
+        edges_known = None not in (
+            charged[0], charged[-1], discharged[0], discharged[-1],
+            soc[lo], soc[hi], capacity[lo], capacity[hi])
+        if (
+            not edges_known or capacity[lo] != capacity[hi]
+            or used(charged) is None or used(discharged) is None
+        ):
+            return None
+        stored = (soc[hi] - soc[lo]) / 100 * capacity[hi]
+        return round(used(charged) - used(discharged) - stored, 1)
+
     def used(values):
         """Meter difference; None when a reading is missing or the meter was reset."""
         known = [value for value in values if value is not None]
@@ -1937,7 +1963,8 @@ def _energy_periods(day, now=None):
     def period(first, last=day):
         lo, hi = days.index(first), days.index(last) + 1
         result = {
-            "fromDate": first.isoformat(), "toDate": last.isoformat(), "values": {}}
+            "fromDate": first.isoformat(), "toDate": last.isoformat(),
+            "batteryOwnUseKWh": own_use(lo, hi), "values": {}}
         for name, values in readings.items():
             part = values[lo:hi + 1]
             start = next((i for i, v in enumerate(part) if v is not None), None)
@@ -2016,6 +2043,13 @@ def _battery(day):
             ),
         })
 
+    active = [
+        point["state"] for point in points
+        if point["state"] in ("CHARGING", "DISCHARGING")
+        and point["socPct"] is not None
+        and point["socPct"] <= BATTERY_CYCLING_MAX_SOC
+    ]
+    switches = sum(a != b for a, b in zip(active, active[1:]))
     ordered = [samples[at] for at in sorted(samples)]
 
     def series(key):
@@ -2044,6 +2078,11 @@ def _battery(day):
                 "nominalCapacityKWh", "sohPct", "cellTempMinC", "cellTempMaxC",
                 "bmsWarningMask", "bmsFaultMask",
             )
+        },
+        "lowSocCycling": {
+            "detected": switches >= BATTERY_CYCLING_MIN_SWITCHES,
+            "switches": switches,
+            "maxSocPct": BATTERY_CYCLING_MAX_SOC,
         },
         "eligibleForHouseBalance": False,
     }
