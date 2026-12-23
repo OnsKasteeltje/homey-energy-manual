@@ -441,6 +441,14 @@ replace it:
   expiry still counts. Later charging is reported separately and never turns a
   missed deadline into a success. A request without any record on the selected
   day is not listed, because a finished command stays active until it is replaced.
+  `release` compares the control events around that end. With
+  `deadlineEndStoppedCharging=true` the end of the deadline caused the stop. The
+  realtime controller then logs its own reason, such as `REALTIME_P1_HOLD`; that
+  only explains why charging did not continue on surplus power.
+
+`timeline5m` holds five-minute averages and `evTelemetry5m` the last sample of the
+same five minutes, both labelled with the start time. Exact stop times come from
+`evControlEvents`.
 
 Planner snapshots copy the same legacy flag. An inactive flag there now gives
 `deadlineSemantics.effective=null` (unknown), not `false`. Archives, planner,

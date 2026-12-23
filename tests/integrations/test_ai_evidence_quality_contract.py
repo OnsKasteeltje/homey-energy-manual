@@ -202,6 +202,21 @@ def check_deadline_execution_evidence():
         command(3, {"requestId": "b", "active": True}, {"requestId": "b", "active": False}),
         status(4, "b", "INACTIVE", 0),
     ) == [("a", "REPLACED", 4), ("b", "CANCELLED", None)]
+    # The controller's own reason after release must not hide the real cause.
+    ended = ai._deadline_outcomes([status(10, "a", "EXPIRED", 0.5)])
+
+    def release(*events):
+        ai._annotate_deadline_release(ended, [
+            {"atLocal": at(m), "deadlineExecution": state, "targetW": watts}
+            for m, state, watts in events])
+        return (ended[0]["release"] or {}).get("deadlineEndStoppedCharging")
+
+    assert release((9, "DEADLINE_DRIVEN", 4140), (11, "GUARD_NOT_APPLIED", 0)) is True
+    assert release((9, "DEADLINE_DRIVEN", 8280), (11, "GUARD_NOT_APPLIED", 1380)) is False
+    # Charging had already stopped, or the transition is far away: no claim.
+    assert release((9, "DEADLINE_DRIVEN", 0), (11, "GUARD_NOT_APPLIED", 0)) is None
+    assert release((9, "DEADLINE_DRIVEN", 4140), (20, "GUARD_NOT_APPLIED", 0)) is None
+
     # A request that ended on an earlier day is not reported as replaced today.
     assert outcome(command(0, on, {"requestId": "b", "active": True})) == []
 
