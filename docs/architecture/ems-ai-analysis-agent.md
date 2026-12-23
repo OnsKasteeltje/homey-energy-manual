@@ -448,8 +448,19 @@ not in the evidence, so the agent does not name a cause.
 battery charge and discharge (DC), Tesla charging, and grid import and export for the
 last 31 days, the last 7 and 30 days, and this and the previous calendar week. All
 values are differences of cumulative meters; power samples are never integrated.
-Missing readings and meter resets give null, and incomplete periods are marked. The
-Quatt, the boiler and appliances are not included.
+Missing readings and meter resets give null, and incomplete periods are marked.
+
+### Highest consumers
+
+`consumerOverview` ranks consumers for the selected day and the same periods: Tesla
+(charger meter), Quatt and boiler (quarter-hour energy) and battery own use (meters).
+Two values are estimates: the always-on load, from unexplained use between 01:00 and
+05:00, and the remainder, which is only given when solar power is known for every day.
+
+`teslaDataGaps` lists days on which the charger meter and the recorded Tesla power
+differ by more than 1 kWh and 10%. On 22 December 2026 the meter gave 14.6 kWh and the
+recorded power 6.6 kWh. Differences that disappear together with an adjacent day are
+ignored, because the meter can lag past midnight.
 
 ### Evidence day selection
 
