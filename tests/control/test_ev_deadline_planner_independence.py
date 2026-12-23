@@ -86,7 +86,7 @@ def plan(valid=True):
 
 
 class TestDeadlinePlannerIndependence(unittest.TestCase):
-    def command(self, p=None, dl=None, load_error=None, pol=None):
+    def command(self, p=None, dl=None, load_error=None, pol=None, manual_command=None, manual_state=None):
         p = p if p is not None else plan()
         dl = dl if dl is not None else deadline()
         pol = pol if pol is not None else policy()
@@ -94,6 +94,10 @@ class TestDeadlinePlannerIndependence(unittest.TestCase):
         def load(path):
             if path == server.CONTROL_POLICY_FILE:
                 return pol
+            if path == server.TESLA_COMMAND_FILE:
+                return manual_command or {}
+            if path == server.EV_DEADLINE_STATE_FILE:
+                return manual_state or {}
             if path == server.DYNAMIC_PLAN_FILE:
                 if load_error:
                     raise load_error
@@ -104,6 +108,58 @@ class TestDeadlinePlannerIndependence(unittest.TestCase):
             server, "ev_deadline_execution_contract", return_value=dl
         ):
             return server.current_control_command()
+
+    def manual_fixture(self):
+        cmd={"schema":2,"requestId":"manual-test","active":False,"chargeNow":True,
+             "deadline":"","goalKWh":0,"maxA":14,"currentSoc":None,"targetSoc":None}
+        state={"schema":"EMS_PI_EV_DEADLINE_SHADOW_STATE_V0.2","requestId":"manual-test",
+               "readOnly":True,"controlWrites":False,"active":False,"generatedAt":iso(NOW),
+               "chargeNow":{"requestId":"manual-test","maxA":14,"active":True,
+                            "status":"ACTIVE","connectionSampleAt":iso(NOW)}}
+        return cmd,state
+
+    def test_charge_now_supersedes_deadline_and_preserves_healthy_non_ev_targets(self):
+        cmd,state=self.manual_fixture()
+        result=self.command(manual_command=cmd,manual_state=state)
+        self.assertFalse(result["deadline"]["active"])
+        self.assertTrue(result["chargeNow"]["active"])
+        self.assertEqual(result["chargeNow"]["maxA"],14)
+        self.assertEqual(result["targets"]["ev"]["target_W"],0)
+        self.assertFalse(result["realtime"]["ev"]["allowed"])
+        self.assertTrue(result["targets"]["ww"]["target_on"])
+        self.assertEqual(result["targets"]["quooker"]["mode"],"OPPORTUNITY")
+
+    def test_charge_now_only_is_isolated_and_stale_or_mismatched_cannot_force(self):
+        cmd,state=self.manual_fixture()
+        result=self.command(p=plan(False),manual_command=cmd,manual_state=state)
+        self.assertEqual(result["executionMode"],"CHARGE_NOW_ONLY")
+        self.assertTrue(result["chargeNow"]["active"])
+        self.assertIsNone(result["targets"]["ww"]["target_on"])
+        self.assertEqual(result["targets"]["quooker"]["mode"],"OFF")
+        for bad in (dict(state,requestId="old"),dict(state,generatedAt=iso(NOW-timedelta(minutes=5)))):
+            result=self.command(manual_command=cmd,manual_state=bad)
+            self.assertFalse(result["chargeNow"]["active"])
+            self.assertFalse(result["chargeNow"]["valid"])
+            self.assertEqual(result["targets"]["ev"]["target_W"],0)
+            with self.assertRaises(ValueError):
+                self.command(p=plan(False),manual_command=cmd,manual_state=bad)
+        # Cancellation/replacement does not allow an earlier manual state.
+        result=self.command(manual_command={"active":False},manual_state=state)
+        self.assertNotIn("chargeNow",result)
+
+    def test_charge_now_terminal_returns_to_normal_planner_not_old_deadline(self):
+        cmd,state=self.manual_fixture()
+        state["chargeNow"].update(active=False,status="DISCONNECTED")
+        result=self.command(manual_command=cmd,manual_state=state)
+        self.assertFalse(result["deadline"]["active"])
+        self.assertFalse(result["chargeNow"]["active"])
+        self.assertEqual(result["chargeNow"]["status"],"DISCONNECTED")
+        self.assertTrue(result["realtime"]["ev"]["allowed"])
+        stale=plan()
+        stale["slots"][0].update(evDeadlineRequired=True,evAllocationReason="DEADLINE_REQUIRED")
+        result=self.command(p=stale,manual_command=cmd,manual_state=state)
+        self.assertEqual(result["targets"]["ev"]["target_W"],0)
+        self.assertEqual(result["targets"]["ev"]["target_A"],0)
 
     def test_healthy_planner_keeps_existing_ev_ww_and_pv_targets(self):
         result = self.command()

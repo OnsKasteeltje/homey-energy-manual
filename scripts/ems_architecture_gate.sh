@@ -655,6 +655,11 @@ python3 tests/integrations/test_house_energy_held_pv_regression_standalone.py ||
 node --check frontend/history/render/history.js || fail "History frontend syntax failed"
 node tests/frontend/test_history_missing_pv_contract.mjs || fail "KISS History frontend contract failed"
 node tests/frontend/test_tesla_deadline_estimate.mjs || fail "EV deadline estimate contract failed"
+node tests/frontend/test_tesla_charge_now.mjs || fail "Nu Laden PIN and UI lifecycle contract failed"
+python3 tests/state/ev/test_ev_deadline_state.py || fail "Nu Laden and deadline lifecycle regression failed"
+PYTHONPATH=services/pi/api/status python3 tests/control/test_ev_deadline_planner_independence.py || fail "EV manual/deadline isolated control contract failed"
+node tests/homey/ev-deadline-planner-independent-bridge.test.mjs --charge-now || fail "Nu Laden bridge and deadline regressions failed"
+
 grep -q 'analysis_jobs' "$AI_ANALYSIS" || fail "AI resumable request cache missing"
 grep -q '/agent/result' "$AI_ANALYSIS" || fail "AI resumable result endpoint missing"
 python3 "$AI_RESUME_TEST" || fail "AI resumable request contract failed"

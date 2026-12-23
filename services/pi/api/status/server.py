@@ -21,6 +21,7 @@ WW_FILE = "/home/jeroen/ems/data/ww-plan.json"
 DYNAMIC_PLAN_FILE = "/home/jeroen/ems/data/dynamic-shadow-plan.json"
 CONTROL_POLICY_FILE = "/home/jeroen/ems/runtime/planner/control-authority.json"
 EV_DEADLINE_STATE_FILE = "/home/jeroen/ems/data/ev-deadline-shadow-state.json"
+TESLA_COMMAND_FILE = "/home/jeroen/ems/data/tesla-deadline-command.json"
 
 STALE_AFTER_SECONDS = 25 * 60
 SLOT_MINUTES = 15
@@ -292,6 +293,58 @@ def ev_deadline_execution_contract(now):
     }
 
 
+def ev_charge_now_execution_contract(now):
+    """Only the current authenticated request and its matching derived state authorize 14 A."""
+    try:
+        command = load_json(TESLA_COMMAND_FILE)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(command, dict) or command.get("chargeNow") is not True:
+        return None
+    out = {"schema": "EMS_PI_EV_CHARGE_NOW_V0.1", "authority": "PI",
+           "requestId": command.get("requestId"), "valid": False, "active": False,
+           "status": "UNVERIFIED", "maxA": 14}
+    if (command.get("schema") != 2 or not out["requestId"] or command.get("active") is not False
+            or command.get("maxA") != 14 or command.get("deadline") != ""
+            or command.get("goalKWh") != 0 or command.get("currentSoc") is not None
+            or command.get("targetSoc") is not None):
+        return out
+    try:
+        state = load_json(EV_DEADLINE_STATE_FILE)
+        manual = state.get("chargeNow") or {}
+    except (OSError, ValueError, AttributeError):
+        return out
+    if (state.get("schema") != "EMS_PI_EV_DEADLINE_SHADOW_STATE_V0.2"
+            or state.get("readOnly") is not True or state.get("controlWrites") is not False
+            or state.get("active") is not False or state.get("requestId") != out["requestId"]
+            or manual.get("requestId") != out["requestId"] or manual.get("maxA") != 14):
+        return out
+    if manual.get("status") in ("DISCONNECTED", "CONNECTION_UNVERIFIED", "INVALID_COMMAND") and manual.get("active") is False:
+        out.update(valid=True, status=manual["status"])
+        return out
+    generated = parse_utc_timestamp(state.get("generatedAt"))
+    sample = parse_utc_timestamp(manual.get("connectionSampleAt"))
+    if (manual.get("status") == "ACTIVE" and manual.get("active") is True
+            and generated and 0 <= (now - generated).total_seconds() <= 120
+            and sample and 0 <= (now - sample).total_seconds() <= EV_DEADLINE_TELEMETRY_MAX_AGE_SECONDS):
+        out.update(valid=True, active=True, status="ACTIVE")
+    return out
+
+
+def _suppress_ev_for_manual(command, manual):
+    """Suppress planner EV target while an active or unverified manual command is pending."""
+    command["chargeNow"] = manual
+    if manual["active"] or not manual["valid"]:
+        command["targets"]["ev"] = {"target_W": 0, "target_A": 0, "reason": "CHARGE_NOW_OWNS_EV"}
+        command["realtime"]["ev"] = {
+            "schema": "EMS_PI_EV_REALTIME_ENVELOPE_V0.4", "shadowOnly": False,
+            "productionConsumerAllowed": False, "allowed": False, "mode": "DISABLED",
+            "min_A": 0, "max_A": 0, "deadlineActive": False, "deadlineRequiredSlot": False,
+            "blockReason": "CHARGE_NOW_OWNS_EV", "failClosed": True,
+        }
+    return command
+
+
 def _planner_control_command(now, policy, deadline):
     """Build the existing planner command without changing healthy-plan semantics."""
     plan = load_json(DYNAMIC_PLAN_FILE)
@@ -327,6 +380,13 @@ def _planner_control_command(now, policy, deadline):
     command_valid_until = min(valid_until, current_end)
     ev_w = max(0, int(round(float(current.get("evPlanW") or 0))))
     ww_w = max(0, int(round(float(current.get("wwPlanW") or 0))))
+    # A cached deadline-required slot must never resurrect a superseded/cancelled
+    # deadline after a manual session ends. Other loads and PV slots are unchanged.
+    stale_deadline_slot = (current.get("evDeadlineRequired") is True
+                           or current.get("evAllocationReason") == "DEADLINE_REQUIRED") and not (
+                               deadline.get("valid") is True and deadline.get("active") is True)
+    if stale_deadline_slot:
+        ev_w = 0
     quooker_mode = str(current.get("quookerMode") or "OFF").upper()
     if quooker_mode not in {"OPPORTUNITY", "FORCED_ON", "OFF"}:
         quooker_mode = "OFF"
@@ -353,8 +413,8 @@ def _planner_control_command(now, policy, deadline):
         "targets": {
             "ev": {
                 "target_W": ev_w,
-                "target_A": current.get("evPlanA"),
-                "reason": current.get("evAllocationReason") or "PI_DYNAMIC_SLOT"
+                "target_A": 0 if stale_deadline_slot else current.get("evPlanA"),
+                "reason": "DEADLINE_SLOT_WITHOUT_CURRENT_AUTHORITY" if stale_deadline_slot else (current.get("evAllocationReason") or "PI_DYNAMIC_SLOT")
             },
             "ww": {
                 "target_W": ww_w,
@@ -419,10 +479,15 @@ def _deadline_only_control_command(now, policy, deadline, planner_reason):
         raise ValueError("DEADLINE_ONLY_NOT_ELIGIBLE")
 
     valid_until = min(now + timedelta(seconds=90), deadline_at)
+    return _isolated_ev_command(now, policy, deadline, planner_reason, valid_until,
+                                "DEADLINE_ONLY", max_a)
+
+
+def _isolated_ev_command(now, policy, deadline, planner_reason, valid_until, mode, max_a):
     iso = lambda t: t.isoformat().replace("+00:00", "Z")
     return {
         "schema": "EMS_PI_CONTROL_COMMAND_V0.1",
-        "executionMode": "DEADLINE_ONLY",
+        "executionMode": mode,
         "planner": {"valid": False, "reason": planner_reason},
         "status": "READY",
         "readyForCutover": True,
@@ -435,7 +500,7 @@ def _deadline_only_control_command(now, policy, deadline, planner_reason):
         "contract": {"mode": "FIXED", "id": "ENGIE_3Y_2026_2029"},
         "slot": None,
         "targets": {
-            "ev": {"target_W": 0, "target_A": 0, "reason": "DEADLINE_ONLY_NO_PV_PLAN"},
+            "ev": {"target_W": 0, "target_A": 0, "reason": mode + "_NO_PV_PLAN"},
             "ww": {"target_W": 0, "target_on": None, "reason": "PLANNER_UNAVAILABLE_HOLD"},
             "quooker": {
                 "mode": "OFF", "target_on": False, "opportunity_allowed": False,
@@ -456,7 +521,7 @@ def _deadline_only_control_command(now, policy, deadline, planner_reason):
                 "deadlineActive": True,
                 "deadlineMax_A": max_a,
                 "deadlineRequiredSlot": True,
-                "blockReason": "PLANNER_UNAVAILABLE_DEADLINE_ONLY",
+                "blockReason": "PLANNER_UNAVAILABLE_" + mode,
                 "failClosed": True,
             }
         },
@@ -494,11 +559,20 @@ def current_control_command():
         raise ValueError("CONTROL_POLICY_CONTRACT_MISMATCH")
 
     deadline = ev_deadline_execution_contract(now)
+    manual = ev_charge_now_execution_contract(now)
+    if manual is not None:
+        # A newer manual request supersedes even a previously derived deadline.
+        deadline = dict(deadline, active=False, valid=False, status="SUPERSEDED_BY_CHARGE_NOW")
     try:
-        return _planner_control_command(now, policy, deadline)
+        command = _planner_control_command(now, policy, deadline)
+        return _suppress_ev_for_manual(command, manual) if manual is not None else command
     except (ValueError, TypeError, AttributeError, OSError) as planner_error:
         # Do not let a stale/missing/corrupt PV plan veto a valid deadline.
         # Never turn global authority failures into this fallback.
+        if manual is not None and manual["valid"] and manual["active"]:
+            command = _isolated_ev_command(now, policy, deadline, str(planner_error),
+                                            now + timedelta(seconds=90), "CHARGE_NOW_ONLY", 14)
+            return _suppress_ev_for_manual(command, manual)
         if deadline.get("valid") is not True or deadline.get("active") is not True:
             raise
         return _deadline_only_control_command(

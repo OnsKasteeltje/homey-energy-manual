@@ -5,6 +5,46 @@ let saving=false;
 let savedValues=null;
 let retryFingerprint=null;
 let retryRequestId=null;
+let manual=null;
+let commandLoaded=false;
+let pollInFlight=false;
+let commandVersion=0;
+
+function updateManualButtons(){
+  const running=manual?.status==="ACTIVE"||manual?.status==="UNVERIFIED";
+  const start=$("tesla-charge-now"),stop=$("tesla-stop-now");
+  if(start)start.disabled=saving||!commandLoaded||running;
+  if(stop)stop.disabled=saving||!commandLoaded||!running;
+  const cancel=$("tesla-cancel");if(cancel)cancel.disabled=saving||running;
+  const status=$("tesla-charge-now-status");
+  if(status)status.textContent=!commandLoaded?"Opdrachtstatus laden…":
+    manual?.status==="ACTIVE"?"Nu Laden actief · doel 3 × 14 A (geen bevestiging van fysieke laadstroom)":
+    manual?.status==="UNVERIFIED"?"Opdracht ontvangen; uitvoering nog niet bevestigd.":
+    manual?.status==="DISCONNECTED"?"Automatisch uitgeschakeld: Tesla losgekoppeld.":
+    manual?.status==="CONNECTION_UNVERIFIED"||manual?.status==="INVALID_COMMAND"?
+      "Uitgeschakeld: verbinding of opdracht niet betrouwbaar. Nieuwe PIN-opdracht nodig.":
+      "Nu Laden uit.";
+}
+function renderManual(cmd){
+  commandLoaded=true;
+  manual=cmd?.chargeNow===true?{status:"UNVERIFIED"}:cmd?.chargeNow??null;
+  updateManualButtons();
+}
+async function refreshManual(){
+  if(saving||pollInFlight||!commandLoaded||!manual)return;
+  pollInFlight=true;
+  const version=commandVersion;
+  try{
+    const r=await fetch("/web/commands/current",{cache:"no-store"});
+    if(!r.ok)throw new Error("Status niet beschikbaar");
+    const j=await r.json();
+    if(!saving&&version===commandVersion&&j?.tesla)renderManual(j.tesla);
+  }catch(_){
+    if(version===commandVersion&&manual?.status==="ACTIVE")manual={...manual,status:"UNVERIFIED"};
+    updateManualButtons();
+  }finally{pollInFlight=false;}
+}
+
 
 function values(){
   return {
@@ -56,16 +96,19 @@ function updateSaveButton(){
 function setBusy(on){
   saving=on;
   updateSaveButton();
+  updateManualButtons();
 }
 function message(text,state=""){
   const e=$("tesla-message");if(!e)return;e.textContent=text;e.dataset.state=state;
 }
 function accepted(cmd){
   if(!cmd)return;
+  commandVersion++;
+  renderManual(cmd);
   $("current-soc").value=cmd.currentSoc??"";
   $("target-soc").value=cmd.targetSoc??"";
   $("deadline").value=cmd.deadline??"";
-  $("max-a").value=cmd.maxA??"";
+  $("max-a").value=cmd.active===true?cmd.maxA??"":"";
   $("tesla-command-state").textContent=cmd.active===true?"ACTIEF":"INACTIEF";
   $("tesla-summary").textContent=cmd.active===true?`${cmd.currentSoc}% → ${cmd.targetSoc}% · uiterlijk ${String(cmd.deadline).replace("T"," ")} · max ${cmd.maxA} A`:"Geen actieve deadline-opdracht";
 }
@@ -75,28 +118,29 @@ function clientRequestId(){
     const r=Math.floor(Math.random()*16);return(c==="x"?r:(r&3|8)).toString(16);
   });
 }
-function idempotencyKey(active,v){
-  const fingerprint=JSON.stringify({active,...v});
+function idempotencyKey(active,v,chargeNow=false){
+  const fingerprint=JSON.stringify({active,chargeNow,...v});
   if(retryFingerprint!==fingerprint||!retryRequestId){
     retryFingerprint=fingerprint;
     retryRequestId=clientRequestId();
   }
   return retryRequestId;
 }
-async function submit(active){
+async function submit(active,chargeNow=false){
   if(saving)return;
   const v=values(),problem=active?validate(v):"";
   if(problem){message(problem,"error");return;}
   const pin=window.prompt("Voer de Tesla-control PIN in:");
   if(pin===null)return;
   setBusy(true);
-  message(active?"Deadline lokaal opslaan…":"Deadline lokaal uitschakelen…","pending");
+  message(chargeNow?"Nu Laden lokaal activeren…":active?"Deadline lokaal opslaan…":"Laadopdracht lokaal uitschakelen…","pending");
   try{
     const r=await fetch("/web/commands/tesla",{
       method:"POST",cache:"no-store",
       headers:{"Content-Type":"application/json","X-Tesla-Control-Pin":pin},
       body:JSON.stringify({active,deadline:active?v.deadline:"",currentSoc:active?v.currentSoc:null,
-        targetSoc:active?v.targetSoc:null,maxA:active?v.maxA:11,clientRequestId:idempotencyKey(active,v)})
+        targetSoc:active?v.targetSoc:null,maxA:chargeNow?14:active?v.maxA:11,
+        ...(chargeNow?{chargeNow:true}:{}),clientRequestId:idempotencyKey(active,chargeNow?{}:v,chargeNow)})
     });
     const j=await r.json().catch(()=>({}));
     if(!r.ok||j?.ok!==true){
@@ -110,7 +154,7 @@ async function submit(active){
     savedValues=values();
     updateSaveButton();
     renderEstimate();
-    message(j.derivedState==="UPDATED"?"Pi heeft opdracht opgeslagen en verwerkt.":
+    message(chargeNow?"Nu Laden-opdracht opgeslagen; fysieke uitvoering nog niet bevestigd.":j.derivedState==="UPDATED"?"Pi heeft opdracht opgeslagen en verwerkt.":
       "Pi heeft opdracht opgeslagen; verwerking nog niet bevestigd.","ok");
     window.dispatchEvent(new Event("ems:tesla-command-saved"));
   }catch(e){message("Opslaan mislukt: "+(e.message||e),"error");}
@@ -118,10 +162,16 @@ async function submit(active){
 }
 async function save(){return submit(true);}
 async function cancel(){return submit(false);}
+async function startNow(){return submit(false,true);}
+async function stopNow(){return submit(false,false);}
+$("tesla-charge-now")?.addEventListener("click",startNow);
+$("tesla-stop-now")?.addEventListener("click",stopNow);
+window.setInterval(refreshManual,10000);
 
 $("tesla-save")?.addEventListener("click",save);
 $("tesla-cancel")?.addEventListener("click",cancel);
-window.addEventListener("ems:tesla-command-rendered",()=>{
+window.addEventListener("ems:tesla-command-rendered",e=>{
+  renderManual(e.detail);
   savedValues=values();
   updateSaveButton();
   renderEstimate();
