@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
+import json
 from datetime import date, timedelta
 import sqlite3
 import tempfile
@@ -426,7 +427,8 @@ def check_consumer_overview():
                 INSERT INTO metrics(id,metric_key) VALUES
                     (50,'energy_delivered_kwh'),(51,'battery_ac_power_w');
                 CREATE TABLE house_energy_intervals(
-                    start_ts_utc TEXT, end_ts_utc TEXT, house_kwh REAL, quality TEXT);
+                    start_ts_utc TEXT, end_ts_utc TEXT, house_kwh REAL,
+                    pv_total_kwh REAL, quality TEXT);
             """)
             # Charger meter: 5.8 and 12.3 kWh shifted past midnight, 14.6 on the 22nd.
             meter = {date(2026, 12, 15): 5.8, date(2026, 12, 16): 12.3, day: 14.6}
@@ -454,8 +456,8 @@ def check_consumer_overview():
                             (ai._iso_z(at), device, metric, watts, watts / 4))
                     if item == day:
                         con.execute(
-                            "INSERT INTO house_energy_intervals VALUES(?,?,?,'estimated')",
-                            (ai._iso_z(at), ai._iso_z(at + timedelta(minutes=15)), 51.2 / 96))
+                            "INSERT INTO house_energy_intervals VALUES(?,?,?,?,'estimated')",
+                            (ai._iso_z(at), ai._iso_z(at + timedelta(minutes=15)), 51.2 / 96, 2.4 / 96))
         result = ai._consumer_overview(ai._energy_periods(day, now), day, now)
 
     today = result["day"]
@@ -467,6 +469,11 @@ def check_consumer_overview():
     week = result["last7Days"]
     assert week["houseWithoutBatteryKWh"] is None
     assert "OTHER" in week["unknown"] and week["incompleteDays"] == {}
+    # Solar production is known for one day; that must not become a week total.
+    solar = result["solar"]
+    assert (solar["last7Days"]["pvKWh"], solar["last7Days"]["pvKnownDays"]) == (None, 1)
+    assert solar["days"][-1] == {"date": "2026-12-22", "pvKWh": 2.4, "surplusKWh": 0}
+    assert solar["thisCalendarMonth"]["fromDate"] == "2026-12-01"
     # The shifted days match together; only the 22nd misses recorded power.
     assert result["teslaDataGaps"] == [
         {"date": "2026-12-22", "meterKWh": 14.6, "recordedPowerKWh": 6.6}]
@@ -579,6 +586,34 @@ def check_quatt_performance():
     assert [row["outsideFromC"] for row in result["normalByOutsideTemperature"]] == [-3, 3]
 
 
+def check_solar_outlook():
+    """The planner forecast is only for today, and an old plan is not a forecast."""
+    import sqlite3
+    import zlib
+    from datetime import datetime
+
+    ai = load_module()
+    now = datetime(2026, 12, 23, 15, 0, tzinfo=ai.timezone.utc)
+    slots = [{
+        "slot_start_utc": ai._iso_z(now + timedelta(minutes=15 * i)),
+        "pvForecastW": 1000 if 64 <= i < 80 else 0,  # 08:00-12:00 tomorrow
+        "forecastExportBeforeFlexW": 200 if 64 <= i < 80 else 0,
+    } for i in range(96)]
+    with tempfile.TemporaryDirectory() as temp:
+        ai.PLANNER_DB = str(Path(temp) / "planner.sqlite")
+        with sqlite3.connect(ai.PLANNER_DB) as con:
+            con.execute("CREATE TABLE planner_snapshots(generated_at_utc TEXT, snapshot_zlib BLOB)")
+            con.execute("INSERT INTO planner_snapshots VALUES(?,?)", (
+                ai._iso_z(now - timedelta(minutes=5)),
+                zlib.compress(json.dumps({"plan": {"slots": slots}}).encode())))
+        today = date(2026, 12, 23)
+        assert ai._solar_outlook(today, now)["dates"] == [
+            {"date": "2026-12-23", "hours": 8, "pvKWh": 0, "surplusKWh": 0},
+            {"date": "2026-12-24", "hours": 16, "pvKWh": 4, "surplusKWh": 0.8}]
+        assert ai._solar_outlook(date(2026, 12, 22), now)["available"] is False
+        assert ai._solar_outlook(today, now + timedelta(hours=3))["available"] is False
+
+
 def check_canonical_pv():
     """Frozen Homey GoodWe power must not appear as solar power or house load."""
     import sqlite3
@@ -681,6 +716,7 @@ def main():
     check_consumer_overview()
     check_hidden_charging()
     check_quatt_performance()
+    check_solar_outlook()
     check_canonical_pv()
     check_energy_periods()
     check_ev_surplus_day()
@@ -755,6 +791,10 @@ def main():
     assert "dryerActive" in instructions
     assert "mention that state as a Feit" in instructions
     assert "Relevance is mandatory" in instructions
+    # A freer form must not weaken the rule against invented content.
+    assert "Never fill the gap with an invented number" in instructions
+    assert "Missing is never the same as zero" in instructions
+    assert "Use ONLY the supplied EMS evidence for factual claims" in instructions
     assert "do not mention unrelated device-state observations" in instructions
     assert "whether the Tesla charged" in instructions
     assert "omit washer/dryer state" in instructions

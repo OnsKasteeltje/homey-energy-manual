@@ -119,8 +119,11 @@ for navigation continuity.
   no-op when desired and actual state already matched;
 - model output is explanatory text and is never converted into an EMS command.
 
-The model must distinguish **Feit**, **Afleiding** and **Advies** and must state
-when evidence is insufficient. An observed export window is not by itself proof
+The model starts with the answer and how certain it is, in plain Dutch without internal
+codes or Markdown. Facts, conclusions and advice stay recognisable by wording; the labels
+**Feit**, **Afleiding** and **Advies** are used for incident causes. When the exact answer
+is missing, the model says so and gives the best supported expectation. It never invents
+a value. An observed export window is not by itself proof
 of an EMS fault.
 
 ## Deterministic constrained-replay evidence
@@ -477,6 +480,12 @@ same 3 degree band of outside temperature; a difference of 15% or more is report
 
 The Quatt calculates its own heat, so it is not a calibrated heat meter. Gas includes hot
 water. The gas boiler's flame signal is not available, so boiler support is never proven.
+
+### Solar overview and outlook
+
+`consumerOverview.solar` gives solar production and surplus per day, for the last 7 and
+30 days and for this month. `solarOutlook` is the planner's forecast for the next 24
+hours, from its latest plan. There is no forecast for later days.
 
 ### Evidence day selection
 
