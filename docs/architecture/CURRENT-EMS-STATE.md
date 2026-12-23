@@ -1576,8 +1576,13 @@ constraint. This is analysis-only normalization; the canonical EV deadline
 state machine, planner constraint logic, Homey executor and physical control
 paths are unchanged.
 
-AI evidence day selection (23 December 2026; source change, Pi deployment
-pending): the web page always requests `today`, so questions about an earlier day
+AI deadline stop cause (23 December 2026; source change, Pi deployment pending):
+`deadlineOutcomes` now records whether the end of a deadline itself set the
+charging target to zero, so a later `REALTIME_P1_HOLD` is not reported as the
+cause. The model is also told that five-minute points are intervals. Read-only
+analysis change only.
+
+AI evidence day selection (23 December 2026; live on the Pi since that day): the web page always requests `today`, so questions about an earlier day
 were answered with evidence of the current day. The AI service now takes a past
 date from the question, or from the last user message for a follow-up, and records
 the choice in `daySelection`. Read-only analysis change only.

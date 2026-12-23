@@ -54,6 +54,7 @@ MAX_CONTEXT_MESSAGES = 4
 MAX_CONTEXT_MESSAGE_CHARS = 1200
 JOB_RETENTION_HOURS = 24
 DEADLINE_FINAL_TELEMETRY_GRACE = timedelta(minutes=5)
+DEADLINE_RELEASE_WINDOW = timedelta(minutes=2)
 JOB_PENDING_STALE_SECONDS = 180
 EXPLICIT_TIME_WINDOW_MINUTES = 30
 DAY_SCOPE_LIMITS = {
@@ -133,6 +134,7 @@ Clearly distinguish:
 3. Advies: a possible improvement, explicitly marked as advice.
 When analysing a power event, inspect all directly observed device-state fields in the relevant timeline5m interval. If washerActive, dryerActive or another directly observed device state is true, mention that state as a Feit when it is relevant to the question. Relevance is mandatory: do not mention unrelated device-state observations merely because they are present in the evidence. For subsystem-specific questions such as whether the Tesla charged, omit washer/dryer state unless it materially explains or constrains the Tesla event being asked about. Never equate an active device state with measured power attribution unless separate device-power evidence supports that attribution.
 When evidence is insufficient, say exactly what is missing.
+timeline5m and evTelemetry5m points cover the five minutes that start at atLocal. timeline5m power is the average over those minutes, so a stop inside them gives a value between the old and the new power; never report it as the power at that clock time. evTelemetry5m shows the last sample in those minutes. A difference with an exact evControlEvents timestamp inside the same five minutes is not a contradiction and must not be reported as one. Use evControlEvents for exact times.
 All evidence covers one local day, dateLocal. If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
 Do not issue commands, suggest bypassing safety gates, or claim that any device was changed.
 Prefer exact local timestamps and quantitative values.
@@ -153,6 +155,7 @@ Never backfill missing pre-commissioning flex or Quooker history by inference.
 For an in-progress day, PARTIAL_TODAY means the calendar day is not finished; never call data incomplete from full-day coverage alone. Use quality.coveragePctElapsed, quality.elapsedCoverageStatus and quality.dayProgressPct.
 Use deadlineExecution on evControlEvents and evTelemetry5m to decide whether a deadline drove charging at that moment. DEADLINE_DRIVEN is recorded proof that the deadline guard set the target. GUARD_NOT_APPLIED means only that the guard did not set the target; it does not by itself prove PV-opportunity charging or that no deadline existed. MIXED means the state changed within that five-minute point; inspect evControlEvents. UNKNOWN is missing evidence, never proof of absence.
 For why a deadline ended or stopped charging, use deadlineOutcomes: GOAL_REACHED, EXPIRED_WITH_SHORTFALL (state remainingKWhAtEnd), CANCELLED or REPLACED. It covers the whole selected day; check deadlineAt and endedAtLocal to match the request that the user means. remainingKWhAtEnd is integrated from sampled power, so describe a very small shortfall as practically reached. goalReachedLaterAtLocal means the energy goal was met only after the deadline had passed. No listed outcome means no recorded end that day, not that the deadline succeeded.
+When release.deadlineEndStoppedCharging is true, the end of that deadline is the direct cause of the stop. Say so first. Reasons recorded from release.atLocal onward, such as REALTIME_P1_HOLD, HOLD_MODE or MODE_OFF, only explain why charging did not continue on surplus power; never present them as the cause of the stop. When it is false, charging continued under another control after the deadline. When release is null, the transition was not recorded.
 In plannerDecisionWindow and flexContextWindow, treat deadline metadata as an active constraint only when deadlineSemantics.effective is true. When effective is null, the planner snapshot does not show whether a deadline existed. Old deadlineAt/remainingKWh values may remain visible for audit but are not active constraints when semantics say INACTIVE, EXPIRED_OR_STALE or INVALID_OR_STALE.
 Use constrainedReplay only as deterministic read-only performance evidence. Its classification fields are authoritative outputs of the replay engine for the modeled EV-only scope; never relabel UNAVOIDABLE_EXPORT, CONSTRAINT_DRIVEN_EXPORT, REAL_MISSED_OPPORTUNITY or INSUFFICIENT_EVIDENCE based on your own speculation. "UNAVOIDABLE_EXPORT" is explicitly EV-relative in V0.1.1, not proof that WW/Heating/appliances/battery could not have used the energy. When selectedWindows are present, explain the replay reason and bounded additionalFeasibleCaptureKWh; do not claim more counterfactual capture than the replay reports.
 For actual daily grid import/export kWh and cost accounting, use performance.energyAccounting.importKWh/exportKWh from cumulative P1 counters when performance.energyAccounting.p1Coverage is at least 0.95; otherwise report that the authoritative daily figure is unavailable. Never substitute performance.sampledPowerMetrics or constrainedReplay.totals.observedGridExportKWh for the P1 counter totals. ConstrainedReplay classification and reason evidence is EV-only and deterministic, but its export kWh, byClassificationKWh and additionalFeasibleCaptureKWh are estimates integrated from sampled P1 power (typically five-minute snapshots), not exact metered energy. Label replay kWh as estimates, including bounded extra feasible EV capture; do not calculate exact money saved or assert meter-accurate kWh from replay. Keep recorded classifications and control reasons unchanged.
@@ -545,6 +548,43 @@ def _annotate_deadline_execution(ev_telemetry, ev_control):
             else next(iter(known)) if len(states) == 1 and known
             else "UNKNOWN"
         )
+
+
+def _annotate_deadline_release(outcomes, ev_control):
+    """Record whether the end of a deadline is what set the charging target to zero.
+
+    After release the realtime controller logs its own reason, such as
+    REALTIME_P1_HOLD. That explains why charging did not resume on surplus, not
+    why deadline charging stopped.
+    """
+    known = [
+        (_parse_ts(event.get("atLocal")), event)
+        for event in ev_control
+        if event.get("deadlineExecution") in {"DEADLINE_DRIVEN", "GUARD_NOT_APPLIED"}
+    ]
+    for outcome in outcomes:
+        outcome["release"] = None
+        ended = _parse_ts(outcome.get("endedAtLocal"))
+        if ended is None:
+            continue
+        for (_, before), (at, after) in zip(known, known[1:]):
+            if (
+                at is not None
+                and abs(at - ended) <= DEADLINE_RELEASE_WINDOW
+                and before["deadlineExecution"] == "DEADLINE_DRIVEN"
+                and (before.get("targetW") or 0) > 0
+                and after["deadlineExecution"] == "GUARD_NOT_APPLIED"
+            ):
+                target = after.get("targetW")
+                outcome["release"] = {
+                    "atLocal": after.get("atLocal"),
+                    "targetWBefore": before.get("targetW"),
+                    "targetWAfter": target,
+                    "deadlineEndStoppedCharging": (
+                        None if target is None else target == 0
+                    ),
+                }
+                break
 
 
 def _deadline_outcomes(semantic_events):
@@ -2335,6 +2375,7 @@ def build_evidence(day, question="", conversation_context=None):
     semantic_events_all, semantic_event_coverage = _semantic_events(day)
     _annotate_deadline_execution(ev_telemetry_all, ev_control_all)
     deadline_outcomes = _deadline_outcomes(semantic_events_all)
+    _annotate_deadline_release(deadline_outcomes, ev_control_all)
     current_deadline_command = _current_deadline_command(day)
     timeline_all = _timeline(day)
 
