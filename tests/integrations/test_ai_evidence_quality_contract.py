@@ -472,6 +472,57 @@ def check_consumer_overview():
         {"date": "2026-12-22", "meterKWh": 14.6, "recordedPowerKWh": 6.6}]
 
 
+def check_hidden_charging():
+    """A recorded zero must not prove that the car was idle when the grid shows it."""
+    import sqlite3
+    from test_ai_v0_3_context_contract import create_history
+
+    ai = load_module()
+    day = date(2026, 12, 22)
+    start = ai._bounds(day)[0]
+    local = lambda minute: (
+        start + timedelta(minutes=minute)).astimezone(ai.LOCAL_TZ).isoformat()
+    with tempfile.TemporaryDirectory() as temp:
+        history = Path(temp) / "history.sqlite"
+        create_history(history)
+        ai.HISTORY_DB = str(history)
+        with sqlite3.connect(history) as con:
+            con.executescript("""
+                INSERT INTO metrics(id,metric_key) VALUES
+                    (60,'grid_l1_power_w'),(61,'grid_l2_power_w'),(62,'grid_l3_power_w');
+            """)
+            for minute in range(600, 1200, 5):
+                charging = 660 <= minute < 770
+                cooking = 1060 <= minute < 1080  # three phases busy, but no request
+                one_phase = 900 <= minute < 930  # request, load on one phase only
+                phases = (
+                    (1490, 1470, 2080) if charging else (1855, 1419, 2245) if cooking
+                    else (150, 2700, 700) if one_phase else (100, 200, 700))
+                for device, metric, watts in (
+                    *((1, 60 + i, w) for i, w in enumerate(phases)), (5, 1, 0)):
+                    con.execute(
+                        "INSERT INTO measurements(ts_utc,device_id,metric_id,value_real)"
+                        " VALUES(?,?,?,?)",
+                        (ai._iso_z(start + timedelta(minutes=minute)), device, metric, watts))
+        control = [
+            {"atLocal": local(m), "requestedA": 6, "targetW": 4140, "chargeState": "paused"}
+            for m in (*range(655, 770, 10), *range(895, 930, 10))
+        ] + [{"atLocal": local(1055), "requestedA": 0, "targetW": 0}]
+        windows = ai._hidden_charging(day, control)
+    assert windows == [
+        (start + timedelta(minutes=660), start + timedelta(minutes=770))]
+
+    timeline = [{"atLocal": local(m), "teslaW": 0, "otherHouseWDerived": 4700}
+                for m in (690, 800)]
+    telemetry = [{"atLocal": local(690), "connected": True, "charging": False}]
+    ai._mark_unreliable_charger_data(windows, timeline, telemetry, control)
+    assert timeline[0]["teslaW"] is None and timeline[0]["otherHouseWDerived"] is None
+    assert timeline[1]["teslaW"] == 0
+    assert telemetry[0]["charging"] is None and telemetry[0]["connected"] is True
+    assert control[4]["chargerDataUnreliable"] is True
+    assert "chargerDataUnreliable" not in control[-1]
+
+
 def check_canonical_pv():
     """Frozen Homey GoodWe power must not appear as solar power or house load."""
     import sqlite3
@@ -558,6 +609,7 @@ def main():
     check_dense_history()
     check_question_day_selection()
     check_consumer_overview()
+    check_hidden_charging()
     check_canonical_pv()
     check_energy_periods()
     check_ev_surplus_day()

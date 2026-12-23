@@ -93,6 +93,10 @@ PERIOD_READING_MAX_AGE = timedelta(hours=1)
 CONSUMER_DAY_MIN_COVERAGE = 0.95
 NIGHT_HOURS = range(1, 5)  # no solar power and little activity
 NIGHT_MIN_QUARTERS = 12
+# Three-phase charging at 6 A takes about 1380 W on every phase.
+HIDDEN_CHARGE_MIN_PHASE_W = 1000
+HIDDEN_CHARGE_MIN_STEPS = 3
+HIDDEN_CHARGE_REQUEST_MAX_AGE = timedelta(minutes=15)
 # Cumulative meters only; power samples are never integrated here.
 PERIOD_COUNTERS = {
     "batteryChargedKWh": ("battery_alphaess", "battery_charge_total_kwh"),
@@ -174,7 +178,7 @@ timeline5m and evTelemetry5m points cover the five minutes that start at atLocal
 All evidence except energyPeriods and consumerOverview covers one local day, dateLocal.
 energyPeriods answers questions about a week, a month or several days with differences of cumulative meters, up to and including dateLocal. "Afgelopen week" is last7Days, "deze week" is thisCalendarWeek, "vorige week" is previousCalendarWeek and "afgelopen maand" is last30Days; state the from and to dates that you used. For another period, add the matching rows in days. Never answer that only one day is available when energyPeriods holds the requested values, and lead with the requested number. A null value means that the meter reading is missing. When complete is false for a value, say from which date it was measured. For every question about how much energy the battery used, supplied or stored, the answer must contain both batteryDischargedKWh (supplied) and batteryChargedKWh (taken in), and batteryOwnUseKWh when it is not null. batteryOwnUseKWh is what went in and neither came out nor stayed in the battery: its own use and internal losses. Mention in one short sentence that these are DC meters, so conversion losses on the AC side come on top. When batteryOwnUseKWh is larger than half of batteryChargedKWh, say clearly that most of the charged energy was not returned. 
 For the highest consumer or a breakdown of use, use consumerOverview: day is dateLocal, the other periods are the same as in energyPeriods. Give the ranking in order with kWh and the dates. TESLA comes from the charger meter; QUATT and ELECTRIC_BOILER from their measured power; BATTERY_OWN_USE from the battery meters. ALWAYS_ON_LOAD is an estimate: the use at night between 01:00 and 05:00 that no measured device explains, extended to the whole period. It is not one appliance. OTHER is the estimated remainder, such as cooking, washing and the Quooker. Name the largest measured device as the highest consumer, and mention a larger ALWAYS_ON_LOAD or OTHER separately as a group. List what is in unknown, and do not calculate it yourself; OTHER is unknown when solar power is not known for every day. incompleteDays gives the number of days with too few measurements, so the value is too low.
-consumerOverview.teslaDataGaps lists days on which the charger meter and the recorded Tesla power clearly differ. For a question about the Tesla on such a day, say that the recorded Tesla data is incomplete: teslaW, connected, charging and phase currents may show 0 while the car was charging, and other house load is then too high. Do not conclude from these values that the car did not charge.
+consumerOverview.teslaDataGaps lists days on which the charger meter and the recorded Tesla power clearly differ. For a question about the Tesla on such a day, say that the recorded Tesla data is incomplete: teslaW, connected, charging and phase currents may show 0 while the car was charging, and other house load is then too high. Do not conclude from these values that the car did not charge. probableUnrecordedCharging lists periods on dateLocal in which the car was probably charging without charger data: EMS asked for at least 6 A and the grid meter showed at least 1000 W on every phase. For a time inside such a period, answer that the car was probably charging, give this evidence and the higher meter total, and never answer that it was not charging. Records with chargerDataUnreliable true come from such a period: null means unknown, and a chargeState, measured 0 W, transition failure or resume failure in evControlEvents is then based on missing charger data. The list can be incomplete; for another time on a day in teslaDataGaps, say that the recorded 0 W is not reliable.
 If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
 Do not issue commands, suggest bypassing safety gates, or claim that any device was changed.
 Prefer exact local timestamps and quantitative values.
@@ -2129,6 +2133,92 @@ def _consumer_overview(periods, day, now=None):
     return result
 
 
+def _hidden_charging(day, ev_control):
+    """Find likely three-phase charging that the charger data does not show.
+
+    Used only for days on which the charger meter exceeds the recorded power.
+    """
+    start, end = _bounds(day)
+    keys = {
+        "grid_l1_power_w": "l1", "grid_l2_power_w": "l2", "grid_l3_power_w": "l3",
+        "electrical_power_w": "tesla",
+    }
+    with sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True) as db:
+        db.execute("PRAGMA query_only=ON")
+        rows = db.execute(
+            """
+            SELECT m.ts_utc,x.metric_key,m.value_real
+            FROM measurements m
+            JOIN devices d ON d.id=m.device_id
+            JOIN metrics x ON x.id=m.metric_id
+            WHERE m.ts_utc>=? AND m.ts_utc<? AND m.value_real IS NOT NULL
+              AND ((d.device_key='grid_p1' AND x.metric_key IN
+                    ('grid_l1_power_w','grid_l2_power_w','grid_l3_power_w'))
+                   OR (d.device_key='tesla' AND x.metric_key='electrical_power_w'))
+            """,
+            (_iso_z(start), _iso_z(end)),
+        ).fetchall()
+
+    step = timedelta(minutes=5)
+    buckets = defaultdict(lambda: defaultdict(list))
+    for ts_text, metric_key, value in rows:
+        at = _parse_ts(ts_text).astimezone(timezone.utc)
+        at = at.replace(minute=at.minute // 5 * 5, second=0, microsecond=0)
+        buckets[at][keys[metric_key]].append(float(value))
+    requests = [
+        (_parse_ts(event["atLocal"]).astimezone(timezone.utc), event)
+        for event in ev_control
+    ]
+
+    def requested(at):
+        """The latest control event before the end of this step asks for 6 A or more."""
+        latest = None
+        for event_at, event in requests:
+            if event_at < at + step:
+                latest = (event_at, event)
+        return (
+            latest is not None and at - latest[0] <= HIDDEN_CHARGE_REQUEST_MAX_AGE
+            and (latest[1].get("requestedA") or 0) >= 6
+            and (latest[1].get("targetW") or 0) > 0
+        )
+
+    groups = []
+    for at, values in sorted(buckets.items()):
+        if not {"l1", "l2", "l3", "tesla"} <= values.keys():
+            continue
+        mean = {key: sum(items) / len(items) for key, items in values.items()}
+        if (
+            mean["tesla"] >= 200
+            or min(mean["l1"], mean["l2"], mean["l3"]) < HIDDEN_CHARGE_MIN_PHASE_W
+            or not requested(at)
+        ):
+            continue
+        if groups and at - groups[-1][-1] <= 2 * step:
+            groups[-1].append(at)
+        else:
+            groups.append([at])
+    return [
+        (group[0], group[-1] + step) for group in groups
+        if len(group) >= HIDDEN_CHARGE_MIN_STEPS
+    ]
+
+
+def _mark_unreliable_charger_data(windows, timeline, ev_telemetry, ev_control):
+    """Replace a recorded zero by unknown while the car was probably charging."""
+    def hidden(item):
+        at = _parse_ts(item["atLocal"]).astimezone(timezone.utc)
+        return any(lo <= at < hi for lo, hi in windows)
+
+    for point in filter(hidden, timeline):
+        point.update(teslaW=None, otherHouseWDerived=None, chargerDataUnreliable=True)
+    for point in filter(hidden, ev_telemetry):
+        point.update(
+            charging=None, offeredA=None, phaseCurrentsA=None, observedPhaseMode=None,
+            chargeState=None, chargerDataUnreliable=True)
+    for event in filter(hidden, ev_control):
+        event["chargerDataUnreliable"] = True
+
+
 def _battery(day):
     """Read observed AlphaESS data; never part of the house balance."""
     start, end = _bounds(day)
@@ -2947,6 +3037,19 @@ def build_evidence(day, question="", conversation_context=None):
     timeline_all = _timeline(day)
     battery_all, battery_summary = _battery(day)
     energy_periods = _energy_periods(day)
+    consumer_overview = _consumer_overview(energy_periods, day)
+    if any(
+        gap["date"] == day.isoformat() and gap["meterKWh"] > gap["recordedPowerKWh"]
+        for gap in consumer_overview.get("teslaDataGaps", [])
+    ):
+        hidden = _hidden_charging(day, ev_control_all)
+        _mark_unreliable_charger_data(
+            hidden, timeline_all, ev_telemetry_all, ev_control_all)
+        consumer_overview["probableUnrecordedCharging"] = [
+            {"fromLocal": lo.astimezone(LOCAL_TZ).isoformat(),
+             "toLocal": hi.astimezone(LOCAL_TZ).isoformat()}
+            for lo, hi in hidden
+        ]
     ev_surplus_day = None
     if not topics or {"EV", "PV_FLEX"} & set(topics):
         ev_surplus_day = _ev_surplus_day(day, ev_telemetry_all)
@@ -3266,7 +3369,7 @@ def build_evidence(day, question="", conversation_context=None):
         "batterySummary": battery_summary,
         "evSurplusDay": ev_surplus_day,
         "energyPeriods": energy_periods,
-        "consumerOverview": _consumer_overview(energy_periods, day),
+        "consumerOverview": consumer_overview,
         "semanticEventCoverage": semantic_event_coverage,
         "deadlineOutcomes": deadline_outcomes,
         "currentDeadlineCommand": current_deadline_command,
