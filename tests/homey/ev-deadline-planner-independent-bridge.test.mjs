@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {strict as assert} from 'node:assert';
 import {resolve} from 'node:path';
 
-const code=readFileSync(resolve('apps/homey/control/ev/pi-dynamic-planner-bridge-v1.6.0.charge-now.js'),'utf8');
+const code=readFileSync(resolve('apps/homey/control/ev/pi-dynamic-planner-bridge-v1.6.1.charge-now.js'),'utf8');
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
 const run=new AsyncFunction('Homey','fetch',code);
 const IDS={
@@ -46,11 +46,11 @@ function command(changes={}){
   return {...base,...changes};
 }
 
-async function scenario(cmd,connected=true,previousIntent={}){
+async function scenario(cmd,connected=true,previousIntent={},coreExtra={},easeeState=null){
   const data={
     [IDS.selector]:'PI',
     [IDS.state]:JSON.stringify({
-      revision:1,tesla:{connected,chargeState:connected?'plugged_in_paused':'plugged_out'}
+      revision:1,tesla:{chargeState:connected?'plugged_in_paused':'plugged_out',...coreExtra}
     }),
     [IDS.intent]:JSON.stringify(previousIntent),
     [IDS.diag]:'{}'
@@ -60,7 +60,7 @@ async function scenario(cmd,connected=true,previousIntent={}){
       getVariable:async ({id})=>({id,value:data[id]}),
       updateVariable:async ({id,variable})=>{data[id]=variable.value;}
     },
-    devices:{getDevice:async()=>({settings:{phaseMode:3},capabilitiesObj:{evcharger_charging_state:{value:connected?'plugged_in_paused':'plugged_out'}}})}
+    devices:{getDevice:async()=>({settings:{phaseMode:3},capabilitiesObj:{evcharger_charging_state:{value:easeeState??(connected?'plugged_in_paused':'plugged_out')}}})}
   };
   const fetch=async()=>({ok:true,json:async()=>cmd});
   await run(Homey,fetch);
@@ -146,6 +146,12 @@ for(const executionMode of ['PLANNER','DEADLINE_ONLY']){
   assert.equal(first.targets.ev.phase_mode,'3P');
   assert.equal(first.targets.ev.phase_requested_A,14);
   assert.equal(first.targets.ev.target_W,9660);
+  assert.equal((await scenario(cmd,true,first,{connected:false})).targets.ev.target_W,0);
+  assert.equal((await scenario(cmd,true,first,{chargeState:'unknown'})).targets.ev.target_W,0);
+  assert.equal((await scenario(cmd,true,first,{},'unknown')).targets.ev.target_W,0);
+  const unplug=await scenario(cmd,true,first,{},'plugged_out');
+  assert.equal(unplug.targets.ev.target_W,0);
+  assert.equal((await scenario(cmd,true,unplug)).targets.ev.target_W,0);
   const stopped=await scenario(cmd,false,first);
   assert.equal(stopped.targets.ev.target_W,0);
   assert.equal((await scenario(cmd,true,stopped)).targets.ev.target_W,0);
