@@ -133,6 +133,7 @@ Clearly distinguish:
 3. Advies: a possible improvement, explicitly marked as advice.
 When analysing a power event, inspect all directly observed device-state fields in the relevant timeline5m interval. If washerActive, dryerActive or another directly observed device state is true, mention that state as a Feit when it is relevant to the question. Relevance is mandatory: do not mention unrelated device-state observations merely because they are present in the evidence. For subsystem-specific questions such as whether the Tesla charged, omit washer/dryer state unless it materially explains or constrains the Tesla event being asked about. Never equate an active device state with measured power attribution unless separate device-power evidence supports that attribution.
 When evidence is insufficient, say exactly what is missing.
+All evidence covers one local day, dateLocal. If daySelection.otherDatesNotCovered is not empty, answer for dateLocal and say that the other dates need a separate question. If daySelection.source is CONVERSATION, mention which date you used.
 Do not issue commands, suggest bypassing safety gates, or claim that any device was changed.
 Prefer exact local timestamps and quantitative values.
 An observed export window is not automatically an EMS fault; constraints may explain it.
@@ -992,6 +993,90 @@ def _validate_conversation_context(value):
 
 def _is_contextual_followup(question):
     return _CONTEXT_REF_RE.search(question or "") is not None
+
+
+_MONTHS = {
+    name: number
+    for number, names in enumerate((
+        "januari jan", "februari feb", "maart mrt", "april apr", "mei",
+        "juni jun", "juli jul", "augustus aug", "september sept sep",
+        "oktober okt", "november nov", "december dec",
+    ), start=1)
+    for name in names.split()
+}
+_WEEKDAYS = (
+    "maandag", "dinsdag", "woensdag", "donderdag",
+    "vrijdag", "zaterdag", "zondag",
+)
+_DATE_RE = re.compile(
+    r"(?<!\d)(?P<iso>\d{4}-\d{2}-\d{2})(?!\d)"
+    r"|(?<!\d)(?P<dn>\d{1,2})[-/](?P<mn>\d{1,2})[-/](?P<yn>\d{4})(?!\d)"
+    r"|(?<!\d)(?P<d>\d{1,2})\s+(?P<m>" + "|".join(_MONTHS) + r")\b\.?"
+    r"(?:\s+(?P<y>\d{4})(?!\d))?"
+    r"|\b(?P<rel>eergisteren|gisteren|vandaag)\b"
+    r"|\b(?:afgelopen|vorige)\s+(?P<wd>" + "|".join(_WEEKDAYS) + r")\b",
+    re.IGNORECASE,
+)
+UPCOMING_DATE_DAYS = 14
+
+
+def _dates_in_text(text, today):
+    """Return distinct past or current days named in Dutch text, in order.
+
+    Evidence is historical. A date without a year means its latest occurrence,
+    unless it falls within the next two weeks and so most likely lies ahead.
+    """
+    found = []
+    for match in _DATE_RE.finditer(text or ""):
+        part = match.groupdict()
+        try:
+            if part["iso"]:
+                day = date.fromisoformat(part["iso"])
+            elif part["yn"]:
+                day = date(int(part["yn"]), int(part["mn"]), int(part["dn"]))
+            elif part["d"]:
+                month = _MONTHS[part["m"].lower()]
+                day = date(int(part["y"] or today.year), month, int(part["d"]))
+                if (
+                    not part["y"]
+                    and day > today + timedelta(days=UPCOMING_DATE_DAYS)
+                ):
+                    day = day.replace(year=today.year - 1)
+            elif part["rel"]:
+                day = today - timedelta(
+                    days={"vandaag": 0, "gisteren": 1, "eergisteren": 2}[
+                        part["rel"].lower()
+                    ]
+                )
+            else:
+                back = (today.weekday() - _WEEKDAYS.index(part["wd"].lower())) % 7
+                day = today - timedelta(days=back or 7)
+        except ValueError:
+            continue
+        if day <= today and day not in found:
+            found.append(day)
+    return found
+
+
+def _select_day(requested, question, conversation_context, today):
+    """Choose the evidence day; the web page always requests today."""
+    default = _resolve_day(requested)
+    if requested not in (None, "", "today"):
+        return default, {"source": "REQUEST", "otherDatesNotCovered": []}
+    source, days = "QUESTION", _dates_in_text(question, today)
+    if not days and _is_contextual_followup(question):
+        source = "CONVERSATION"
+        for item in reversed(conversation_context or []):
+            if item["role"] == "user":
+                days = _dates_in_text(item["content"], today)
+                if days:
+                    break
+    if not days:
+        return default, {"source": "DEFAULT_TODAY", "otherDatesNotCovered": []}
+    return days[0], {
+        "source": source,
+        "otherDatesNotCovered": [day.isoformat() for day in days[1:]],
+    }
 
 
 def _detect_topics(text):
@@ -3165,10 +3250,15 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 raise ValueError("QUESTION_INVALID")
             question = question.strip()
-            day = _resolve_day(request_payload.get("day"))
             request_id = _validate_request_id(request_payload.get("requestId"))
             conversation_context = _validate_conversation_context(
                 request_payload.get("conversationContext")
+            )
+            day, day_selection = _select_day(
+                request_payload.get("day"),
+                question,
+                conversation_context,
+                datetime.now(LOCAL_TZ).date(),
             )
 
             if request_id is not None:
@@ -3196,6 +3286,7 @@ class Handler(BaseHTTPRequestHandler):
             evidence = build_evidence(
                 day, question, conversation_context
             )
+            evidence["daySelection"] = day_selection
             answer, response_id = ask_model(
                 question, evidence, conversation_context
             )

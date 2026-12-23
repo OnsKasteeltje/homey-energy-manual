@@ -206,8 +206,47 @@ def check_deadline_execution_evidence():
     assert outcome(command(0, on, {"requestId": "b", "active": True})) == []
 
 
+def check_question_day_selection():
+    """A question about an earlier day must not be answered with today's evidence."""
+    ai = load_module()
+    today = date(2026, 12, 23)
+
+    def select(question, requested="today", context=None):
+        day, meta = ai._select_day(requested, question, context, today)
+        return day.isoformat(), meta["source"], meta["otherDatesNotCovered"]
+
+    for text, expected in (
+        ("Waarom stopte het laden op 20 december om 19:10?", "2026-12-20"),
+        ("EV op 4 dec om 04:52", "2026-12-04"),
+        ("Laden op 20-12-2026?", "2026-12-20"),
+        ("Laden op 2026-12-08?", "2026-12-08"),
+        ("Hoe ging het gisteren?", "2026-12-22"),
+        ("Hoe ging het afgelopen zondag?", "2026-12-20"),
+        # Without a year, a date far ahead means last year.
+        ("Export op 1 mei?", "2026-05-01"),
+        ("Export op 30 januari 2026?", "2026-01-30"),
+    ):
+        assert select(text) == (expected, "QUESTION", []), text
+    assert ai._dates_in_text("op 28 december", date(2026, 3, 1)) == [date(2025, 12, 28)]
+
+    # No usable past date: keep today. Invalid and upcoming dates are not guessed.
+    for text in ("Waarom laadt de Tesla niet?", "Laden op 31 februari?",
+                 "Deadline op 25 december?", "Hij laadt 10-12 A om 14:00"):
+        assert select(text) == ("2026-12-23", "DEFAULT_TODAY", []), text
+
+    assert select("Vergelijk 20 december met 8 december") == (
+        "2026-12-20", "QUESTION", ["2026-12-08"])
+    # An explicit API date wins over the text.
+    assert select("Hoe was 20 december?", "2026-12-08")[:2] == ("2026-12-08", "REQUEST")
+    context = [{"role": "user", "content": "Laden op 20 december?"},
+               {"role": "assistant", "content": "Op 23 december 2026 is geen bewijs."}]
+    assert select("Waarom dan?", context=context) == ("2026-12-20", "CONVERSATION", [])
+    assert select("Hoeveel PV vandaag?", context=context)[0] == "2026-12-23"
+
+
 def main():
     check_dense_history()
+    check_question_day_selection()
     check_deadline_execution_evidence()
     ai = load_module()
 
