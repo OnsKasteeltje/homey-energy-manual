@@ -87,7 +87,10 @@ remainingKWh = max(0, goalKWh - deliveredKWh)
 latestStart =
     deadline
     - remainingKWh / availableDeadlinePowerKW
+    - 15 minuten marge
 ```
+
+De marge (`LATEST_START_MARGIN_S`) vangt opstarttijd en iets lager werkelijk laadvermogen op. Zij verschuift alleen de start, niet de deadline, het doel of `maxA`. De Homey Bridge neemt het vroegste van deze waarde en zijn eigen berekening zonder marge; daarom is geen Homey-wijziging nodig. De marge maakt een te laat ingestelde of door de auto begrensde laadopdracht niet alsnog haalbaar.
 
 Een deadline zonder expliciete offset wordt door de Pi canoniek geïnterpreteerd in `Europe/Amsterdam`.
 
