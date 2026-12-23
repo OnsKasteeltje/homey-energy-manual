@@ -124,6 +124,36 @@ class Handler(unittest.TestCase):
                 lambda h, status, body: result.append((status, body)))
             return result, persist.call_count, runner.call_count
 
+    def test_manual_requires_pin_and_fresh_connection(self):
+        req = dict(active=True, mode="CHARGE_NOW", clientRequestId="a900fe6c-6552-40ba-9be4-c74445ef795e")
+        with patch.object(ingress, "connected_snapshot", return_value=False) as connected:
+            self.assertEqual(self.collect(self.handler(req, pin="bad"))[0][0][0], 401)
+            self.assertEqual(self.collect(self.handler(req))[0][0][0], 409)
+            connected.return_value = True
+            self.assertEqual(self.collect(self.handler(dict(req, maxA=16)))[0][0][0], 400)
+            result, writes, _ = self.collect(self.handler(req))
+            cmd = result[0][1]["command"]
+            self.assertEqual((writes, cmd["active"], cmd["chargeNow"], cmd["maxA"]), (1, False, True, 14))
+            self.assertEqual(self.collect(self.handler(req), cmd)[1], 0)
+
+    def test_unplug_ends_manual_request_permanently(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ingress, "COMMAND", Path(folder)/"cmd.json"):
+            state = Path(folder)/"energy-state-v2.json"
+            def observe(plugged):
+                state.write_text(json.dumps({"meta": {"generated_at": NOW.isoformat()},
+                    "tesla": {"connected": plugged, "charge_state": "plugged_in_paused" if plugged else "plugged_out"}}))
+            observe(True)
+            self.assertFalse(ingress.connected_snapshot(NOW + timedelta(seconds=421)))
+            req = dict(active=True, mode="CHARGE_NOW", clientRequestId="a900fe6c-6552-40ba-9be4-c74445ef795e")
+            cmd = ingress.build_command(ingress.validate_intent(req), req["clientRequestId"], NOW)
+            ingress.persist_atomic(cmd, ingress.COMMAND)
+            self.assertEqual(ingress.charge_now_request(NOW), cmd["requestId"])
+            observe(False)
+            self.assertIsNone(ingress.charge_now_request(NOW))
+            observe(True)
+            self.assertIsNone(ingress.charge_now_request(NOW))
+            self.assertEqual(self.collect(self.handler(req), ingress._previous())[0][0][0], 409)
+
     def test_reject_non_loopback(self):
         result, writes, runs = self.collect(self.handler(self.future(),peer="192.168.1.50"))
         self.assertEqual((result[0][0], writes, runs), (403,0,0))

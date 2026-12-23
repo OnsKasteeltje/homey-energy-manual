@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {strict as assert} from 'node:assert';
 import {resolve} from 'node:path';
 
-const code=readFileSync(resolve('apps/homey/control/ev/pi-dynamic-planner-bridge-v1.5.9.adaptive-upscale.js'),'utf8');
+const code=readFileSync(resolve('apps/homey/control/ev/pi-dynamic-planner-bridge-v1.6.0.charge-now.js'),'utf8');
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
 const run=new AsyncFunction('Homey','fetch',code);
 const IDS={
@@ -60,7 +60,7 @@ async function scenario(cmd,connected=true,previousIntent={}){
       getVariable:async ({id})=>({id,value:data[id]}),
       updateVariable:async ({id,variable})=>{data[id]=variable.value;}
     },
-    devices:{getDevice:async()=>({settings:{phaseMode:3},capabilitiesObj:{}})}
+    devices:{getDevice:async()=>({settings:{phaseMode:3},capabilitiesObj:{evcharger_charging_state:{value:connected?'plugged_in_paused':'plugged_out'}}})}
   };
   const fetch=async()=>({ok:true,json:async()=>cmd});
   await run(Homey,fetch);
@@ -137,3 +137,19 @@ console.log('PASS: inactive deadline cannot enable fallback');
    }
    console.log('PASS: '+mode+' deadline latch survives moving latestStartAt and resets safely');
  }
+
+for(const executionMode of ['PLANNER','DEADLINE_ONLY']){
+  const deadline={schema:'EMS_PI_EV_DEADLINE_EXECUTION_V0.1',authority:'PI',
+    valid:true,active:true,status:'CHARGE_NOW',maxA:14,requestId:'manual-1'};
+  const cmd=command({executionMode,deadline});
+  const first=await scenario(cmd);
+  assert.equal(first.targets.ev.phase_mode,'3P');
+  assert.equal(first.targets.ev.phase_requested_A,14);
+  assert.equal(first.targets.ev.target_W,9660);
+  const stopped=await scenario(cmd,false,first);
+  assert.equal(stopped.targets.ev.target_W,0);
+  assert.equal((await scenario(cmd,true,stopped)).targets.ev.target_W,0);
+  assert.equal((await scenario({...cmd,deadline:{...deadline,requestId:'manual-2'}},true,stopped)).targets.ev.phase_requested_A,14);
+  assert.equal((await scenario({...cmd,deadline:{...deadline,maxA:16}})).valid,false);
+  assert.equal((await scenario({...cmd,validUntil:iso(Date.now()-1000)})).valid,false);
+}

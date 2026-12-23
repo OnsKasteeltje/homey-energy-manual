@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from state_ingest import handle_state_ingest
 from ev_control_ingest import handle_ev_control_ingest
 from quooker_evidence_ingest import handle_quooker_evidence_ingest
-from tesla_command_ingest import handle_tesla_command
+from tesla_command_ingest import handle_tesla_command, charge_now_request
 
 HOST = "0.0.0.0"
 PORT = 3100
@@ -144,7 +144,10 @@ def ev_realtime_envelope(plan, current, ev_w, ww_w, deadline):
     policy_valid = not deadline_required
     block_reason = None
 
-    if deadline_required:
+    if deadline.get("status") == "CHARGE_NOW":
+        policy_valid = False
+        block_reason = "CHARGE_NOW"
+    elif deadline_required:
         policy_valid = False
         block_reason = "DEADLINE_TARGET_OWNS_SLOT"
 
@@ -396,6 +399,12 @@ def _deadline_only_control_command(now, policy, deadline, planner_reason):
     This is a control-command fallback, not a second executor. Every non-EV
     target and realtime PV permission remains fail-closed.
     """
+    if deadline.get("status") == "CHARGE_NOW":
+        if not (deadline.get("valid") is True and deadline.get("authority") == "PI"
+                and deadline.get("active") is True and deadline.get("requestId")
+                and deadline.get("maxA") == 14):
+            raise ValueError("CHARGE_NOW_INVALID")
+        return _isolated_ev_command(now + timedelta(seconds=90), now, policy, deadline, planner_reason, 14)
     deadline_at = parse_utc_timestamp(deadline.get("deadlineAt"))
     latest_start = parse_utc_timestamp(deadline.get("latestStartAt"))
     try:
@@ -419,6 +428,10 @@ def _deadline_only_control_command(now, policy, deadline, planner_reason):
         raise ValueError("DEADLINE_ONLY_NOT_ELIGIBLE")
 
     valid_until = min(now + timedelta(seconds=90), deadline_at)
+    return _isolated_ev_command(valid_until, now, policy, deadline, planner_reason, max_a)
+
+
+def _isolated_ev_command(valid_until, now, policy, deadline, planner_reason, max_a):
     iso = lambda t: t.isoformat().replace("+00:00", "Z")
     return {
         "schema": "EMS_PI_CONTROL_COMMAND_V0.1",
@@ -493,7 +506,12 @@ def current_control_command():
     if policy.get("contractMode") != "FIXED" or policy.get("contractId") != "ENGIE_3Y_2026_2029":
         raise ValueError("CONTROL_POLICY_CONTRACT_MISMATCH")
 
-    deadline = ev_deadline_execution_contract(now)
+    manual_id = charge_now_request(now)
+    if manual_id:
+        deadline = dict(schema="EMS_PI_EV_DEADLINE_EXECUTION_V0.1", authority="PI",
+                        valid=True, active=True, status="CHARGE_NOW", requestId=manual_id, maxA=14)
+    else:
+        deadline = ev_deadline_execution_contract(now)
     try:
         return _planner_control_command(now, policy, deadline)
     except (ValueError, TypeError, AttributeError, OSError) as planner_error:
@@ -556,7 +574,14 @@ class Handler(BaseHTTPRequestHandler):
             handle_tesla_command(self, send_json)
             return
         if self.path == "/state/energy":
-            handle_state_ingest(self, send_json)
+            # Expire the old session before a new sample can hide a telemetry gap.
+            charge_now_request(datetime.now(timezone.utc))
+
+            def on_state(handler, code, body):
+                if body.get("stateWritten") is True:
+                    charge_now_request(datetime.now(timezone.utc))
+                send_json(handler, code, body)
+            handle_state_ingest(self, on_state)
             return
         if self.path == "/state/ev-control":
             handle_ev_control_ingest(self, send_json)

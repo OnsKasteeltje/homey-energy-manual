@@ -37,6 +37,14 @@ def validate_intent(data, now=None):
     if not isinstance(data, dict) or not isinstance(data.get("active"), bool):
         raise ValueError("ACTIVE_INVALID")
     active = data["active"]
+    if data.get("mode") == "CHARGE_NOW":
+        if not active or set(data) - {"active", "mode", "clientRequestId"}:
+            raise ValueError("CHARGE_NOW_INVALID")
+        # active refers to the deadline only. Legacy consumers see a cancellation.
+        return dict(active=False, chargeNow=True, deadline="", currentSoc=None,
+                    targetSoc=None, maxA=14, goalKWh=0.0)
+    if "mode" in data:
+        raise ValueError("MODE_INVALID")
     if not active:
         return dict(active=False, deadline="", currentSoc=None, targetSoc=None,
                     maxA=11, goalKWh=0.0)
@@ -66,7 +74,8 @@ def validate_intent(data, now=None):
 def build_command(intent, client_request_id, now=None):
     now = now or datetime.now(timezone.utc)
     ts = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    return dict(schema=2, requestId=str(uuid.uuid4()), clientRequestId=client_request_id,
+    return dict(**({"chargeNow": True} if intent.get("chargeNow") else {}),
+                schema=2, requestId=str(uuid.uuid4()), clientRequestId=client_request_id,
                 requestedAt=ts, source="website", active=intent["active"],
                 deadline=intent["deadline"], currentSoc=intent["currentSoc"],
                 targetSoc=intent["targetSoc"],
@@ -103,6 +112,33 @@ def _previous():
         return json.loads(COMMAND.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def connected_snapshot(now):
+    try:
+        state = json.loads(COMMAND.with_name("energy-state-v2.json").read_text())
+        stamp = datetime.fromisoformat(state["meta"]["generated_at"].replace("Z", "+00:00"))
+        tesla = state["tesla"]
+        return (0 <= (now - stamp).total_seconds() <= 420
+                and tesla.get("connected") is True
+                and tesla.get("charge_state") in ("plugged_in", "plugged_in_paused", "plugged_in_charging"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def charge_now_request(now):
+    # Serialized with command POSTs by the single-threaded status HTTPServer.
+    command = _previous()
+    if command.get("chargeNow") is not True:
+        return None
+    if (command.get("active") is False and command.get("maxA") == 14
+            and command.get("requestId") and connected_snapshot(now)):
+        return command["requestId"]
+    # Preserve the client key so a delayed retry cannot rearm after unplug.
+    stopped = build_command(validate_intent({"active": False}), command.get("clientRequestId"), now)
+    stopped["source"] = "sessionEnded"
+    persist_atomic(stopped, COMMAND)
+    return None
 
 
 def handle_tesla_command(handler, send_json):
@@ -150,6 +186,9 @@ def handle_tesla_command(handler, send_json):
                                  "derivedState": "ALREADY_ACCEPTED"})
         return
 
+    if intent.get("chargeNow") and not connected_snapshot(datetime.now(timezone.utc)):
+        send_json(handler, 409, {"ok": False, "error": "TESLA_NOT_CONNECTED_OR_STALE"})
+        return
     command = build_command(intent, client_id)
     try:
         persist_atomic(command)
