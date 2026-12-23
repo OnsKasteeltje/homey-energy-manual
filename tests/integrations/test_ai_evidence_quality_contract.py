@@ -13,6 +13,8 @@ def load_module():
     spec = importlib.util.spec_from_file_location("ems_ai_evidence_quality_contract", SERVER)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # The deploy gate also runs on the Pi: never read its production database.
+    module.HISTORY_DB = "/nonexistent/ems-history.sqlite"
     return module
 
 
