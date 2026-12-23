@@ -1580,8 +1580,13 @@ AI battery own use (23 December 2026; live on the Pi since that day): the AI
 service reports the battery's own use per period and repeated mini-cycles near the
 lower limit. Read-only analysis change; the battery keeps regulating itself.
 
-AI answer form and solar overview (23 December 2026; source change, Pi deployment
-pending): answers start with the conclusion in plain language and give a supported
+AI Quatt with gas boiler (23 December 2026; source change, Pi deployment pending): the
+AI service reports how long the Quatt asked for the gas boiler and estimates its share.
+Surplus now includes the export meter, and gas use is known after a night without use.
+Read-only analysis change only.
+
+AI answer form and solar overview (23 December 2026; live on the Pi since that
+day): answers start with the conclusion in plain language and give a supported
 expectation when exact data is missing. The evidence now has solar production and
 surplus per day, week and month and the planner's 24-hour outlook. Read-only analysis
 change only.

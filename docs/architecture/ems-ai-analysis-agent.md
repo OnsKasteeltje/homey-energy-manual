@@ -481,10 +481,16 @@ same 3 degree band of outside temperature; a difference of 15% or more is report
 The Quatt calculates its own heat, so it is not a calibrated heat meter. Gas includes hot
 water. The gas boiler's flame signal is not available, so boiler support is never proven.
 
+`boiler` gives the approximate hours in which the Quatt asked for the gas boiler (CiC
+modes 3 and 4) and a rough estimate of the boiler's share in heating. The estimate uses
+gas above the median of days without a request, at 8.8 kWh heat per m3. Gas readings up
+to 12 hours old are accepted, because the meter gives no new reading without use.
+
 ### Solar overview and outlook
 
 `consumerOverview.solar` gives solar production and surplus per day, for the last 7 and
-30 days and for this month. `solarOutlook` is the planner's forecast for the next 24
+30 days and for this month. Surplus is the export meter plus solar power that the Tesla
+took. `solarOutlook` is the planner's forecast for the next 24
 hours, from its latest plan. There is no forecast for later days.
 
 ### Evidence day selection
