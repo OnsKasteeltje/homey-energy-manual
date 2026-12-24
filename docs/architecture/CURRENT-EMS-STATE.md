@@ -2123,3 +2123,10 @@ Bridge v1.6.1 controleert zowel tesla.chargeState uit EM2_State als
 evcharger_charging_state van Easee. Het extra veld connected bestaat in de
 Pi-publicatie en ontbreekt in de live Homey Core-state. Een expliciete false
 blijft de opdracht beëindigen. Een onbekende laadstatus geeft geen toestemming.
+
+### Referentiedag van de AI-analyse — 24 december 2026
+
+De Pi bepaalt de lokale datum in Europe/Amsterdam één keer bij de dagselectie
+van een analyseverzoek. De standaarddag, vandaag, gisteren en relatieve datums
+in de vraag gebruiken dezelfde referentiedag, ook rond middernacht en de
+jaarwisseling. Een expliciete API-datum behoudt voorrang.

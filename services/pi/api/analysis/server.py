@@ -239,11 +239,11 @@ def _bounds(day):
     end = start + timedelta(days=1)
     return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
 
-def _resolve_day(value):
+def _resolve_day(value, today):
     if value in (None, "", "today"):
-        return datetime.now(LOCAL_TZ).date()
+        return today
     if value == "yesterday":
-        return datetime.now(LOCAL_TZ).date() - timedelta(days=1)
+        return today - timedelta(days=1)
     return date.fromisoformat(str(value))
 
 def _load_performance(day):
@@ -1181,7 +1181,7 @@ def _dates_in_text(text, today):
 
 def _select_day(requested, question, conversation_context, today):
     """Choose the evidence day; the web page always requests today."""
-    default = _resolve_day(requested)
+    default = _resolve_day(requested, today)
     if requested not in (None, "", "today"):
         return default, {"source": "REQUEST", "otherDatesNotCovered": []}
     source, days = "QUESTION", _dates_in_text(question, today)
