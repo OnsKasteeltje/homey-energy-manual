@@ -722,6 +722,13 @@ def check_question_day_selection():
         assert select(text) == (expected, "QUESTION", []), text
     assert ai._dates_in_text("op 28 december", date(2026, 3, 1)) == [date(2025, 12, 28)]
 
+    # The request's local reference day applies even across a year boundary.
+    for requested in (None, "", "today"):
+        day, meta = ai._select_day(requested, "Hoeveel stroom?", None, date(2027, 1, 1))
+        assert (day, meta["source"]) == (date(2027, 1, 1), "DEFAULT_TODAY")
+    day, meta = ai._select_day("yesterday", "Hoeveel stroom?", None, date(2027, 1, 1))
+    assert (day, meta["source"]) == (date(2026, 12, 31), "REQUEST")
+
     # No usable past date: keep today. Invalid and upcoming dates are not guessed.
     for text in ("Waarom laadt de Tesla niet?", "Laden op 31 februari?",
                  "Deadline op 25 december?", "Hij laadt 10-12 A om 14:00"):
