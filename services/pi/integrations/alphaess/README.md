@@ -147,3 +147,23 @@ The existing collector reads 0x0100–0x012D (46 registers) and the unchanged AC
 | `battery_bms_max_discharge_power_w` | `gauge(0x012D)` |
 
 Invalid optional gauges/cell extrema or out-of-range module IDs are omitted rather than zero-filled; a genuine zero limit is retained. Raw warning/fault masks are not interpreted. Temperature module IDs identify system-wide extrema, not separate module temperatures. Reported aggregate voltage is not topology proof; BMS DC power limits are not AC headroom. The one-shot observation does not establish a temperature curve or explain historical export. No backfill. The uncertain 0x0124 counter stays unarchived. No new client, service, timer, control path, API field, planner input or household-balance input. Existing Live API ignores additional archive fields. AlphaESS retains sole autonomous control. Existing targeted installer and deploy/drift paths remain valid. Source candidate only, not deployed; require green CI and clean synced Pi main, targeted backup, existing timer lifecycle and actual archive verification before promotion.
+
+### Planner reference — minimum cell temperature and charging limits (24–25 December 2026)
+
+For the two-module 8 kWh VitaPower 3600 AC, use the coldest cell
+(`battery_cell_temp_min_c`, 0x010D) to interpret the observed BMS charge
+limit (`battery_bms_max_charge_power_w`, 0x012C) in shadow analysis.
+
+| Minimum cell temperature | Observed BMS charge limit (DC) | Expected maximum AC input |
+| --- | ---: | ---: |
+| 13–14 °C | ~1,600 W | About 1,600 W |
+| 15 °C | ~4,000 W | Up to 3,680 W (inverter ceiling) |
+
+During the 50 W charging trial at low SOC, the reported limit rose as the
+minimum cell temperature went from 14 to 15 °C and fell again at 14 °C.
+The trial measured the BMS limit. Maximum AC input remains unverified under
+load. Do not extrapolate to other temperatures or SOC ranges.
+
+Prefer a fresh, valid BMS reading, including zero. If it is unavailable,
+keep the limit unknown. The table provides no AC headroom guarantee and
+does not authorize dispatch or change AlphaESS control.
